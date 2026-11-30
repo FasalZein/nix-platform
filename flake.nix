@@ -85,7 +85,7 @@
       # no shell, -cp <jar> tlc2.TLC -tool ...; the jar path need not exist),
       # finds the violated invariant and prints TLC's trace in -tool form, the
       # form statechart's frontends (messages.ts, verdict.ts, trace.ts) read.
-      # Expected lines from a run of everystate 0.4.1 on this spec.
+      # Expected lines from a run of everystate 0.4.3 on this spec.
       everystate = pkgs.runCommand "everystate-check" { } ''
         printf '%s\n' '---- MODULE Pick ----' 'VARIABLE x' 'Init == x = 0' \
           "Set(v) == x = 0 /\\ x' = v" 'Next == \E v \in {1, 2} : Set(v)' \
@@ -100,7 +100,7 @@
         # Java stand-in: the plain everystate CLI rejects these Java arguments.
         [ "$rc" = 12 ]
         # The pinned engine ran, not another TLC.
-        grep -qx 'TLC2 Version 2.19 of 08 August 2024 (everystate 0.4.1)' out
+        grep -qx 'TLC2 Version 2.19 of 08 August 2024 (everystate 0.4.3)' out
         # Message 2110 at level 1 with the line verdict.ts matches to name the broken invariant.
         grep -qx '@!@!@STARTMSG 2110:1 @!@!@' out
         grep -qx 'Invariant Zero is violated.' out
@@ -108,8 +108,32 @@
         # action from "<n>: <Action" and the state from the lines after it.
         [ "$(grep -cx '@!@!@STARTMSG 2217:4 @!@!@' out)" = 2 ]
         grep -qx '1: <Initial predicate>' out
-        grep -qx '2: <Set(1) line 4, col 11 to line 4, col 25 of module Pick>' out
+        # TLC 1.7.4 form, which pstack's corpus matches: no (1) after the action.
+        grep -qx '2: <Set line 4, col 11 to line 4, col 25 of module Pick>' out
         grep -qx 'x = 1' out
+        touch $out
+      '';
+      # A state-dependent set filter over a product: TLC, tla-ts 0.0.10 and
+      # everystate 0.4.3 find Inv violated, everystate 0.4.1 wrongly passes
+      # ("No error has been found", exit 0; fixed upstream in 0.4.2, issue
+      # #18). Proof: ~/.pi/artifacts/reviewer/everystate-swap-proof/T.tla.
+      # Run as statechart runs $JAVA.
+      everystate-filter = pkgs.runCommand "everystate-filter-check" { } ''
+        printf '%s\n' '---- MODULE T ----' 'EXTENDS FiniteSets, Naturals' \
+          'Keys == {"p", "q"} \X {"x", "y"}' 'VARIABLE on' \
+          'Init == on = [k \in Keys |-> FALSE]' \
+          "Next == \E k \in Keys : on' = [on EXCEPT ![k] = TRUE]" \
+          'Open == {k \in Keys : on[k]}' \
+          'Inv == Cardinality({k \in Open : k[1] = "p"}) <= 1' '====' > T.tla
+        printf '%s\n' 'INIT Init' 'NEXT Next' 'INVARIANT Inv' 'CHECK_DEADLOCK FALSE' > T.cfg
+        rc=0
+        ${self.packages.${system}.everystate}/bin/everystate-java -cp /nonexistent/tla2tools.jar \
+          tlc2.TLC -tool -workers 1 -fp 0 -config T.cfg T.tla > out 2>&1 || rc=$?
+        cat out
+        # Exit 12: TLC's "invariant violated", not 0 (the wrong pass).
+        [ "$rc" = 12 ]
+        # The broken invariant is named in the line verdict.ts reads.
+        grep -qx 'Invariant Inv is violated.' out
         touch $out
       '';
       # A test file with a vi.mock of its unit, a fixed sleep and a retry gives
