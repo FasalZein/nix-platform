@@ -20,8 +20,9 @@ let
   wtRoot = "${config.users.users.tothemoon.home}/Worktrees";
   wtClonefile = pkgs.callPackage ../packages/wt-clonefile.nix { };
 
-  # TLC engine for pstack's statechart skill (issue #29); tla-ts-174 pins TLC 1.7.4.
-  tlaTs = pkgs.callPackage ../packages/tla-ts.nix { };
+  # The one TLA+ engine of this Mac, and the TLC engine of pstack's statechart
+  # skill through its Java stand-in everystate-java (issue #29).
+  everystate = pkgs.callPackage ../packages/everystate.nix { };
 
   # Caps a log file in place; run by the worktree-idle-sweep and supertokens-log-cap agents.
   logSizeCap = lib.getExe (pkgs.callPackage ../packages/log-size-cap.nix { });
@@ -344,8 +345,8 @@ in
     (pkgs.callPackage ../packages/secrets-refresh.nix { })
     # `wt-clonefile SRC DST`: whole-directory clonefile(2), for `wt new`.
     wtClonefile
-    # tla-ts and tla-ts-174 (issue #29).
-    tlaTs
+    # everystate and its Java stand-in everystate-java (issue #29).
+    everystate
     # ts-gate: landmines lint that the agent harness runs on each commit (report only).
     (pkgs.callPackage ../packages/ts-gate { })
     # 2password on PATH for shells and agent scripts (bin/secret-scan); the same
@@ -466,8 +467,8 @@ in
     WT_ROOT = wtRoot;
     # TLC engine for pstack's statechart skill (issue #29). statechart uses
     # TLA2TOOLS as the classpath and spawns JAVA without a shell; with
-    # TLA2TOOLS set it never calls mise. tla-ts-174 ignores the jar (the
-    # 1.7.4 pin wins), so the path need not exist; it must end in .jar.
+    # TLA2TOOLS set it never calls npx. everystate-java ignores the jar and
+    # the other JVM flags, so the path need not exist; it must end in .jar.
     # Agents test that both are set in their shell (verification-briefs.md),
     # so they are global, as WT_ROOT is, and not only in a statechart wrapper.
     # JAVA is a generic name. Checked 2026-11-10: no script in the Nix
@@ -476,7 +477,7 @@ in
     # No JDK is on PATH (/usr/bin/java finds no runtime; Homebrew openjdk is
     # keg-only). Java launchers and Gradle/Maven read JAVA_HOME or JAVACMD,
     # which stay unset. Revisit if a tool that reads $JAVA is installed.
-    JAVA = lib.getExe' tlaTs "tla-ts-174";
+    JAVA = lib.getExe' everystate "everystate-java";
     TLA2TOOLS = "/nonexistent/tla2tools.jar";
   };
 
