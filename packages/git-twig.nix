@@ -23,8 +23,9 @@
 #
 # Age: the release assets were uploaded 2026-11-24T20:52Z and the npm package
 # was published 2026-11-24T21:01:14Z. This Mac installs no release younger
-# than 7 days: switch to this config after 2026-12-01T21:01:14Z, so no
-# exception is needed. Until then the binary ran only in the flake check
+# than 7 days, which for this release ends 2026-12-01T21:01:14Z. Owner
+# decision 2026-12-01: an exception for git-twig 0.6.0, installed some hours
+# before that time. Before the install the binary ran only in the flake check
 # git-twig (a Nix build).
 # Checked by flake check git-twig: --version, `git twig new -b` in a scratch
 # repository (HEAD and file bytes), `git twig list --porcelain`, with
