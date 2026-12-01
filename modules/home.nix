@@ -25,6 +25,8 @@
     yazi
     shellcheck
     (callPackage ../packages/ghui { })
+    # `git twig` (git-twig 0.6.0): linked worktrees with copy-on-write files.
+    (callPackage ../packages/git-twig.nix { })
     lumen
     # Pinned by overlays/default.nix (versions in expected-versions.nix).
     # Ahead of Homebrew, ~/.bun/bin and ~/.local/bin via /etc/zlogin (modules/darwin.nix).
