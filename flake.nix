@@ -48,6 +48,8 @@
       ts-gate = pkgs.callPackage ./packages/ts-gate { };
       # ghui 0.9.1 over nixpkgs' older ghui; installed by home.packages in modules/home.nix.
       ghui = pkgs.callPackage ./packages/ghui { };
+      # `git twig`: worktrees with copy-on-write; installed by home.packages in modules/home.nix.
+      git-twig = pkgs.callPackage ./packages/git-twig.nix { };
     };
 
     # Fails when a pinned tool reports a version other than expected-versions.nix.
@@ -151,6 +153,42 @@
         grep -q 'landmines(no-fixed-sleep)' out
         grep -q 'landmines(no-flake-masking)' out
         ! grep -q 'no-debugger' out
+        touch $out
+      '';
+      # The pinned git-twig reports 0.6.0; `git twig new -b feat/x ../feat-x HEAD`
+      # in a scratch repository with one commit creates a linked worktree on
+      # branch feat/x at that commit with the same file bytes, and
+      # `git twig list --porcelain` lists both worktrees. TWIG_TRACE=1 puts the
+      # chosen backend (native clone or stock Git) in the log.
+      git-twig = pkgs.runCommand "git-twig-check" { nativeBuildInputs = [ pkgs.git ]; } ''
+        export PATH=${self.packages.${system}.git-twig}/bin:$PATH HOME=$TMPDIR/home
+        export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+        mkdir $HOME
+        git twig --version | tee version
+        grep -qx 'git-twig 0.6.0' version
+        cd $TMPDIR
+        git init -q -b main repo
+        cd repo
+        # Text and binary bytes, so a checkout filter would show as a difference.
+        printf 'line one\n\001\377 bytes\r\n' > tracked.txt
+        git add tracked.txt
+        git commit -q -m one
+        rev=$(git rev-parse HEAD)
+        TWIG_TRACE=1 git twig new -b feat/x ../feat-x HEAD > ../new.log 2>&1
+        cat ../new.log
+        # TWIG_TRACE took effect: the backend lines start with "git-twig: ".
+        grep -q '^git-twig: ' ../new.log
+        [ "$(git -C ../feat-x rev-parse HEAD)" = "$rev" ]
+        [ "$(git -C ../feat-x symbolic-ref HEAD)" = refs/heads/feat/x ]
+        cmp tracked.txt ../feat-x/tracked.txt
+        # A linked worktree: .git is a file that points into the main repository.
+        [ -f ../feat-x/.git ]
+        [ -z "$(git -C ../feat-x status --porcelain)" ]
+        git twig list --porcelain | tee ../list
+        grep -qx "worktree $(pwd -P)" ../list
+        grep -qx "worktree $(cd ../feat-x && pwd -P)" ../list
+        grep -qx 'branch refs/heads/feat/x' ../list
+        [ "$(grep -c '^worktree ' ../list)" = 2 ]
         touch $out
       '';
       # The build runs nixpkgs' install check plus an import of @effect/sql-sqlite-bun.
