@@ -52,6 +52,8 @@
       git-twig = pkgs.callPackage ./packages/git-twig.nix { };
       # devenv for direnv's `use devenv`, quiet when the load works; named in modules/home.nix.
       devenv-direnv = pkgs.callPackage ./packages/devenv-direnv.nix { };
+      # Lean 4.34.1, the one version the statechart skill accepts; installed by home.packages in modules/home.nix.
+      lean = pkgs.callPackage ./packages/lean.nix { };
     };
 
     # Fails when a pinned tool reports a version other than expected-versions.nix.
@@ -218,6 +220,37 @@
         # Any other caller (a person typing a devenv command through DEVENV_BIN): unchanged.
         rc=0; $run direnv-export > out 2> err || rc=$?
         expect "other caller: screen" "$(cat err)" "$(printf '%s\n' '• Evaluating shell' '  evaluating file /nix/store/x/default.nix')"
+        [ $fail = 0 ] && touch $out
+      '';
+      # The pinned Lean reports 4.34.1, accepts a proof that holds, refuses a
+      # claim that is false, and builds a program that runs (the lean-check
+      # skill runs a Lean model as a program). Only lean and lake are in bin,
+      # so the toolchain's own clang never comes before the system's on PATH.
+      lean = pkgs.runCommand "lean-check" { } ''
+        export PATH=${self.packages.${system}.lean}/bin:$PATH HOME=$TMPDIR/home
+        mkdir $HOME
+        fail=0
+        expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fail=1; fi; }
+        expect "names on PATH" "$(ls ${self.packages.${system}.lean}/bin | tr '\n' ' ')" "lake lean "
+        lean --version | tee version
+        expect "version" "$(grep -c 'version 4.34.1,' version)" 1
+        expect "lake version" "$(lake --version | grep -c 'Lean version 4.34.1')" 1
+        cd $TMPDIR
+        printf '%s\n' 'theorem holds (n : Nat) : n + 0 = n := by simp' > Holds.lean
+        rc=0; lean Holds.lean > holds.log 2>&1 || rc=$?
+        cat holds.log
+        expect "a proof that holds" "$rc" 0
+        printf '%s\n' 'theorem wrong : (2 : Nat) + 2 = 5 := by decide' > Wrong.lean
+        rc=0; lean Wrong.lean > wrong.log 2>&1 || rc=$?
+        cat wrong.log
+        expect "a false claim" "$rc" 1
+        mkdir prog && cd prog
+        printf '%s\n' 'name = "prog"' 'defaultTargets = ["prog"]' "" '[[lean_exe]]' 'name = "prog"' 'root = "Main"' > lakefile.toml
+        printf '%s\n' 'def main : IO Unit := IO.println s!"sum {(List.range 5).foldl (· + ·) 0}"' > Main.lean
+        rc=0; lake build > build.log 2>&1 || rc=$?
+        tail -5 build.log
+        expect "program builds" "$rc" 0
+        expect "program runs" "$(.lake/build/bin/prog 2>&1)" "sum 10"
         [ $fail = 0 ] && touch $out
       '';
       # The build runs nixpkgs' install check plus an import of @effect/sql-sqlite-bun.
