@@ -50,6 +50,8 @@
       ghui = pkgs.callPackage ./packages/ghui { };
       # `git twig`: worktrees with copy-on-write; installed by home.packages in modules/home.nix.
       git-twig = pkgs.callPackage ./packages/git-twig.nix { };
+      # devenv for direnv's `use devenv`, quiet when the load works; named in modules/home.nix.
+      devenv-direnv = pkgs.callPackage ./packages/devenv-direnv.nix { };
     };
 
     # Fails when a pinned tool reports a version other than expected-versions.nix.
@@ -190,6 +192,33 @@
         grep -qx 'branch refs/heads/feat/x' ../list
         [ "$(grep -c '^worktree ' ../list)" = 2 ]
         touch $out
+      '';
+      # devenv-direnv with a stand-in devenv that writes the environment to
+      # stdout and progress to stderr, as `devenv direnv-export` does.
+      devenv-direnv = let
+        standIn = pkgs.writeShellScriptBin "devenv" ''
+          printf 'export LOADED=1\n'
+          printf '%s\n' '• Evaluating shell' '  evaluating file /nix/store/x/default.nix' >&2
+          if [ "$1" = broken ]; then echo 'error: attribute missing' >&2; exit 3; fi
+        '';
+      in pkgs.runCommand "devenv-direnv-check" { } ''
+        run=${pkgs.lib.getExe (self.packages.${system}.devenv-direnv.override { devenv = standIn; })}
+        fail=0
+        expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fail=1; fi; }
+        # A load from direnv that works: the environment on stdout, nothing on the screen.
+        rc=0; _DEVENV_CALLER=direnv $run direnv-export > out 2> err || rc=$?
+        expect "works: exit" "$rc" 0
+        expect "works: environment" "$(cat out)" "export LOADED=1"
+        expect "works: screen" "$(cat err)" ""
+        # A load from direnv that fails: devenv's exit code and its log, without
+        # the one line per evaluated file that buries the error.
+        rc=0; _DEVENV_CALLER=direnv $run broken > out 2> err || rc=$?
+        expect "fails: exit" "$rc" 3
+        expect "fails: screen" "$(cat err)" "$(printf '%s\n' '• Evaluating shell' 'error: attribute missing')"
+        # Any other caller (a person typing a devenv command through DEVENV_BIN): unchanged.
+        rc=0; $run direnv-export > out 2> err || rc=$?
+        expect "other caller: screen" "$(cat err)" "$(printf '%s\n' '• Evaluating shell' '  evaluating file /nix/store/x/default.nix')"
+        [ $fail = 0 ] && touch $out
       '';
       # The build runs nixpkgs' install check plus an import of @effect/sql-sqlite-bun.
       ghui = self.packages.${system}.ghui;

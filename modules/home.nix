@@ -37,7 +37,7 @@
     gh
   ];
 
-  # Writes ~/.config/direnv/direnvrc with nix-direnv (cached, GC-rooted envs).
+  # Writes ~/.config/direnv/lib/hm-nix-direnv.sh with nix-direnv (cached, GC-rooted envs).
   # The shell hook itself lives in /etc/zshrc (modules/darwin.nix).
   programs.direnv = {
     enable = true;
@@ -46,5 +46,14 @@
     # Writes ~/.config/direnv/direnv.toml. disable_stdin points .envrc stdin at
     # /dev/null, so a slow devenv eval cannot read keys typed into a new pane (#28).
     config.global.disable_stdin = true;
+    # A new shell in a project folder printed 27 lines (owner 2026-12-01: two
+    # lines, "loading" and "using devenv"). hide_env_diff drops direnv's list of
+    # changed variables. DEVENV_BIN is what `use devenv` runs (devenv direnvrc):
+    # devenv-direnv keeps devenv's progress off the screen unless the load fails.
+    # Not exported, so it stays out of the shell's environment.
+    config.global.hide_env_diff = true;
+    stdlib = ''
+      DEVENV_BIN=${pkgs.callPackage ../packages/devenv-direnv.nix { }}/bin/devenv-direnv
+    '';
   };
 }
