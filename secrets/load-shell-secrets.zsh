@@ -16,7 +16,7 @@
     name=$match[1] value=$match[2]
     [[ -v $name ]] && continue
     if [[ $value == *\\* ]]; then
-      # Undo the escapes of `2password env resolve`: \\ \" \n \r. Nothing
+      # Undo the escapes of secrets-render --write: \\ \" \n \r. Nothing
       # else is expanded, so values keep $, backticks and quotes literally.
       out=
       for (( i = 1; i <= $#value; i++ )); do

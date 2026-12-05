@@ -1,6 +1,7 @@
 # Secrets refresh: restart the secrets-render login agent (modules/darwin.nix),
 # wait for it to finish, and print its last log line. No prompt: the agent
-# uses the saved service account. Exits non-zero when the render failed.
+# runs deadbolt without a terminal, so a locked Deadbolt fails the render
+# (run `deadbolt unlock` first). Exits non-zero when the render failed.
 # After a good render it restarts the agents that read a rendered env file only
 # at start (9router), so a changed value reaches them (owner decision 2026-10-24).
 

@@ -1,7 +1,8 @@
 # 2password CLI (1Password for agents), from the published npm tarball.
-# The login agent in modules/darwin.nix renders env templates with it, so it
-# must not depend on the mutable bun global install. The tarball ships
-# TypeScript sources run by bun and no lockfile; package.json and
+# modules/darwin.nix installs it on PATH: the owner still uses the 2password
+# CLI for 1Password lookups, without the mutable bun global install. The secrets of
+# this repository come from Deadbolt (ADR 0003), not from 2password.
+# The tarball ships TypeScript sources run by bun and no lockfile; package.json and
 # package-lock.json here pin its runtime dependencies to the versions the bun
 # global ran when this was packaged (effect 4.0.1), without devDependencies.
 # It calls `osascript` (Keychain) and `op` (Homebrew 1password-cli cask) from PATH.
