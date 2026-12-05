@@ -7,19 +7,15 @@ Machine configuration for the owner's Mac and the shared Nix pins and devenv mod
 ### Secrets
 
 **Agent vault**:
-The 1Password vault that holds every secret unattended agents may use, readable by the service account without a prompt.
-_Avoid_: automation vault, service-accounts vault, shared vault
-
-**Service account**:
-The 1Password machine identity that reads the agent vault with no human approval.
-_Avoid_: bot account, token user
+The Deadbolt vault that holds every secret unattended agents may use, read by the secrets-render login agent without a prompt while Deadbolt is unlocked.
+_Avoid_: service-accounts vault, shared vault
 
 **Shell secret**:
 A secret that tools and skills read from an environment variable in every shell.
 _Avoid_: shell key, zshrc key, API env
 
 **Env template**:
-A file that lists the variables of one rendered env file as 1Password references, never as values.
+A file that lists the variables of one rendered env file as Deadbolt references (`deadbolt://vault/item/field`), never as values.
 _Avoid_: .env.tpl (when meaning the concept), secret file
 
 **App env**:
@@ -31,11 +27,11 @@ A plain-text file made from one env template, outside every repository and the N
 _Avoid_: resolved .env, secrets file, decrypted file
 
 **Secrets refresh**:
-Rendering every env template again on demand, with no prompt.
+Rendering every env template again on demand, with no prompt; it fails while Deadbolt is locked.
 _Avoid_: re-sync, reload
 
 **Production credential**:
-A secret that can change production systems; it stays behind the 1Password desktop approval.
+A secret that can change production systems; it stays out of the agent vault and out of every env template.
 _Avoid_: prod key
 
 ### Versions and repos
@@ -61,5 +57,5 @@ A repository on the approved list that gets a tools-first devenv in phase 2.
 _Avoid_: active repo (when meaning the approved list)
 
 **Attended step**:
-A step that needs the owner at the Mac, such as a sudo switch, a direnv approval or a 1Password approval.
+A step that needs the owner at the Mac, such as a sudo switch, a direnv approval or a Deadbolt unlock.
 _Avoid_: manual step

@@ -313,12 +313,13 @@ in
       StandardErrorPath = "${home}/Library/Logs/memory-sampler-error.log";
     };
 
-  # Secrets (ADR 0001). Label org.nixos.secrets-render. At login the agent
-  # renders each env template (1Password references only) through the saved
-  # 2password service account into its rendered env file in secretsDir (mode
-  # 0400, folder 0700, excluded from Time Machine). A failed render keeps the
-  # last good file of that target. `secrets-refresh` restarts the agent.
-  # Values never enter the store.
+  # Secrets (ADR 0003). Label org.nixos.secrets-render. At login the agent
+  # renders each env template (Deadbolt references only) through
+  # `deadbolt run` into its rendered env file in secretsDir (mode 0400, folder
+  # 0700, excluded from Time Machine). deadbolt runs without a terminal and
+  # with stdin from /dev/null, so it never prompts: while Deadbolt is locked
+  # the render fails and keeps the last good file of that target.
+  # `secrets-refresh` restarts the agent. Values never enter the store.
   launchd.user.agents.secrets-render.serviceConfig =
     let home = config.users.users.tothemoon.home;
     in {
@@ -331,12 +332,11 @@ in
       RunAtLoad = true;
       EnvironmentVariables = {
         HOME = home;
-        # Fresh values on every render, also from a long-running op daemon. One
-        # uncached render costs 1 service-account read request per template
-        # (measured 2026-10-24).
-        OP_CACHE = "false";
-        # op from the Homebrew 1password-cli cask; osascript (Keychain) and tmutil.
-        PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin";
+        # No update notices in the render log.
+        DEADBOLT_NO_UPDATE_CHECK = "1";
+        # deadbolt from Deadbolt.app (~/.local/bin/deadbolt links to the CLI in
+        # the app bundle; not from nix); tmutil from /usr/bin.
+        PATH = "${home}/.local/bin:/usr/bin:/bin:/usr/sbin";
       };
       StandardOutPath = "${home}/Library/Logs/secrets-render.log";
       StandardErrorPath = "${home}/Library/Logs/secrets-render.log";
@@ -349,8 +349,9 @@ in
     everystate
     # ts-gate: landmines lint that the agent harness runs on each commit (report only).
     (pkgs.callPackage ../packages/ts-gate { })
-    # 2password on PATH for shells and agent scripts (bin/secret-scan); the same
-    # package secrets-render runs, in place of the bun global copy.
+    # 2password on PATH: the owner still uses its CLI for 1Password lookups.
+    # It replaces the bun global copy. The secrets of this repository no
+    # longer use it (ADR 0003).
     (pkgs.callPackage ../packages/2password { })
   ];
   # /etc/zshenv runs for every zsh, interactive or not; ~/.zshenv and ~/.zshrc stay untouched.

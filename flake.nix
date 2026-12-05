@@ -26,8 +26,9 @@
       "9router" = pkgs.callPackage ./packages/9router.nix { };
       # Run by the linux-builder ProxyCommand and idle timer in modules/darwin.nix.
       linux-builder-on-demand = pkgs.callPackage ./packages/linux-builder-on-demand.nix { };
-      # Run by the secrets-render login agent in modules/darwin.nix.
+      # Installed on PATH by modules/darwin.nix: the owner's 2password CLI for 1Password lookups.
       "2password" = pkgs.callPackage ./packages/2password { };
+      # Run by the secrets-render login agent in modules/darwin.nix.
       secrets-render = pkgs.callPackage ./packages/secrets-render.nix { };
       secrets-refresh = pkgs.callPackage ./packages/secrets-refresh.nix { };
       # Run by the 9router launchd agent in modules/darwin.nix.
@@ -381,22 +382,34 @@
         grep -q usage $TMPDIR/err
         touch $out
       '';
-      # Several templates in one run, against fake 2password and tmutil: each
+      # Several templates in one run, against fake deadbolt and tmutil: each
       # target renders atomically with mode 0400, a failing template keeps its
-      # last good file while the others render, and the log holds no value.
+      # last good file while the others render, deadbolt never gets the
+      # caller's stdin (so it cannot prompt), a locked store is named in the
+      # summary, and the log holds no value.
       secrets-render-multi = pkgs.runCommand "secrets-render-multi" {
         nativeBuildInputs = [ pkgs.bash pkgs.gnugrep pkgs.gnused pkgs.coreutils ];
         script = ./packages/secrets-render.sh;
       } ''
         mkdir -p $TMPDIR/bin
-        # Fake 2password: fails for a template that holds FAIL, else writes
-        # NAME="fake-value-NAME" for each reference, copies other lines as they
-        # are (as 2password does), and counts its calls.
-        cat > $TMPDIR/bin/2password <<'EOF'
+        # Fake `deadbolt run --env-file TEMPLATE -- COMMAND...`: exits 9 when
+        # its stdin has data, 3 (locked) for a template that holds LOCKED, 1
+        # for one that holds FAIL; else exports NAME=fake-value-NAME for each
+        # reference and runs the command. Counts its calls.
+        cat > $TMPDIR/bin/deadbolt <<'EOF'
         #!/usr/bin/env bash
-        echo "$3" >> "$TMPDIR/calls"
-        if grep -q FAIL "$3"; then echo "fake failure" >&2; exit 1; fi
-        sed -E 's/^([A-Za-z_][A-Za-z0-9_]*)=op:.*/\1="fake-value-\1"/' "$3" > "$5"
+        [ "$1 $2 $4" = "run --env-file --" ] || { echo "fake deadbolt: bad args $*" >&2; exit 2; }
+        tpl=$3; shift 4
+        echo "$tpl" >> "$TMPDIR/calls"
+        if IFS= read -r _; then echo "fake deadbolt: stdin is not empty" >&2; exit 9; fi
+        if grep -q LOCKED "$tpl"; then echo "error: store is locked" >&2; exit 3; fi
+        if grep -q FAIL "$tpl"; then echo "fake failure" >&2; exit 1; fi
+        while IFS= read -r line; do
+          if [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=deadbolt:// ]]; then
+            export "''${BASH_REMATCH[1]}=fake-value-''${BASH_REMATCH[1]}"
+          fi
+        done < "$tpl"
+        exec "$@"
         EOF
         printf '#!/usr/bin/env bash\n[ "$1" = isexcluded ] && echo "[Excluded] $2"\nexit 0\n' > $TMPDIR/bin/tmutil
         # The script calls BSD stat (/usr/bin on the Mac) for the file time.
@@ -404,11 +417,13 @@
         chmod +x $TMPDIR/bin/*
         patchShebangs $TMPDIR/bin
         export PATH=$TMPDIR/bin:$PATH RENDER_RETRY_SECONDS=0 RENDER_ATTEMPTS=2
-        render() { bash -euo pipefail $script "$@"; }
+        # stdin carries data: the script must give deadbolt /dev/null instead.
+        echo leaked-stdin > $TMPDIR/stdin
+        render() { bash -euo pipefail $script "$@" < $TMPDIR/stdin; }
         gnustat() { ${pkgs.coreutils}/bin/stat "$@"; }
-        printf 'A=op://v/i/A\nB=op://v/i/B\n' > $TMPDIR/one.tpl
+        printf 'A=deadbolt://v/i/A\nB=deadbolt://v/i/B\n' > $TMPDIR/one.tpl
         # A plain (non-reference) line is copied and is not counted as a variable.
-        printf '# comment\nPLAIN=dev\nC=op://v/j/C\n' > $TMPDIR/two.tpl
+        printf '# comment\nPLAIN=dev\nC=deadbolt://v/j/C\n' > $TMPDIR/two.tpl
         s=$TMPDIR/state/secrets
 
         render $TMPDIR/one.tpl $s/one.env $TMPDIR/two.tpl $s/two.env > $TMPDIR/log
@@ -423,19 +438,45 @@
 
         # The second template now fails: its last good file stays, the first renders.
         cp $s/two.env $TMPDIR/two.good
-        echo 'FAIL=op://v/j/FAIL' >> $TMPDIR/two.tpl
+        echo 'FAIL=deadbolt://v/j/FAIL' >> $TMPDIR/two.tpl
         rm $TMPDIR/calls
         if render $TMPDIR/one.tpl $s/one.env $TMPDIR/two.tpl $s/two.env > $TMPDIR/log; then
           echo "FAIL a failed template must give a non-zero exit"; exit 1
         fi
         cmp $s/two.env $TMPDIR/two.good
         [ "$(wc -l < $TMPDIR/calls)" = 3 ]  # one.tpl once, two.tpl on both attempts
+        grep -q 'failed for .*/two.env: deadbolt run exited 1: fake failure' $TMPDIR/log
         grep -q 'render failed for .*/two.env; last good file kept (1 variables, 2026-10-24T00:00:00+0000)' $TMPDIR/log
         [ "$(tail -n 1 $TMPDIR/log | cut -d' ' -f2-)" = "secrets-render: done: 1 of 2 files rendered" ]
         if grep -q fake-value $TMPDIR/log; then echo "FAIL the log holds a value"; exit 1; fi
 
-        # A failed install (mv) is a failed render: non-zero exit, last good file kept.
+        # A locked store: last good file kept, and the summary says how to recover.
+        printf 'LOCKED=deadbolt://v/k/LOCKED\n' > $TMPDIR/locked.tpl
+        cp $s/one.env $TMPDIR/locked.good
+        cp $s/one.env $s/locked.env
+        rm -f $TMPDIR/calls
+        if render $TMPDIR/locked.tpl $s/locked.env > $TMPDIR/log; then
+          echo "FAIL a locked store must give a non-zero exit"; exit 1
+        fi
+        cmp $s/locked.env $TMPDIR/locked.good
+        [ "$(wc -l < $TMPDIR/calls)" = 1 ]  # locked: no retry
+        grep -q 'failed for .*/locked.env: Deadbolt is locked' $TMPDIR/log
+        tail -n 1 $TMPDIR/log | grep -q 'done: 0 of 1 files rendered; Deadbolt is locked: run deadbolt unlock, then secrets-refresh$'
+        rm -f $s/locked.env
+
+        # deadbolt missing from PATH: a clear error, last good file kept.
+        mkdir $TMPDIR/nodb
+        for t in bash dirname basename mktemp mkdir chmod mv rm grep date tmutil stat sleep; do
+          ln -s "$(command -v $t)" $TMPDIR/nodb/$t
+        done
         cp $s/one.env $TMPDIR/one.good
+        if PATH=$TMPDIR/nodb render $TMPDIR/one.tpl $s/one.env > $TMPDIR/log; then
+          echo "FAIL a missing deadbolt must give a non-zero exit"; exit 1
+        fi
+        cmp $s/one.env $TMPDIR/one.good
+        grep -q 'failed for .*/one.env: deadbolt not found on PATH' $TMPDIR/log
+
+        # A failed install (mv) is a failed render: non-zero exit, last good file kept.
         printf '#!/bin/sh\nexit 1\n' > $TMPDIR/bin/mv; chmod +x $TMPDIR/bin/mv; patchShebangs $TMPDIR/bin/mv
         if render $TMPDIR/one.tpl $s/one.env > $TMPDIR/log; then
           echo "FAIL a failed install must give a non-zero exit"; exit 1
@@ -467,19 +508,22 @@
         grep -q "error: $TMPDIR/missing missing after 2s; not starting /bin/sh" $TMPDIR/log
         touch $out
       '';
-      # Values rendered by 2password's own env renderer survive the zsh loader
-      # byte for byte ($, backticks, quotes, backslashes, newlines, key pools).
+      # Values written by secrets-render's env writer (its --write step, which
+      # runs under `deadbolt run`) survive the zsh loader byte for byte ($,
+      # backticks, quotes, backslashes, newlines, key pools). The expected
+      # bytes come from the fixture values, not from the writer.
       shell-secrets-loader = pkgs.runCommand "shell-secrets-loader" {
-        nativeBuildInputs = [ pkgs.bun pkgs.zsh ];
+        nativeBuildInputs = [ pkgs.bash pkgs.zsh pkgs.coreutils ];
+        script = ./packages/secrets-render.sh;
+        fixture = ./secrets/loader-fixture.bash;
         loader = builtins.replaceStrings [ "@shellEnvFile@" ] [ "$RENDERED" ]
           (builtins.readFile ./secrets/load-shell-secrets.zsh);
       } ''
         export HOME=$TMPDIR
-        cp -R ${self.packages.${system}."2password"}/lib/node_modules/2password $TMPDIR/tp
-        chmod -R u+w $TMPDIR/tp
-        cp ${./secrets/loader-test.ts} $TMPDIR/tp/loader-test.ts
         export RENDERED=$TMPDIR/shell.env
-        bun $TMPDIR/tp/loader-test.ts $RENDERED $TMPDIR/expected
+        bash $fixture $TMPDIR/shell.env.tpl $TMPDIR/expected $TMPDIR/values
+        ( set -a; source $TMPDIR/values; bash $script --write $TMPDIR/shell.env.tpl $RENDERED )
+        grep -qx '# comment line stays literal' $RENDERED
         printf '%s\n' "$loader" > $TMPDIR/loader.zsh
         zsh -f -c '
           source $TMPDIR/loader.zsh
