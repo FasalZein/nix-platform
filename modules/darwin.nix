@@ -405,6 +405,17 @@ in
     StandardErrorPath = "/var/log/linux-builder-idle-stop.log";
   };
 
+  # Interactive zsh startup: ~/.zshrc (oh-my-zsh) runs compinit and powerlevel10k
+  # sets the prompt, so /etc/zshrc runs neither. The global compinit cost about
+  # 0.8 s of a 2.5 s traced login shell (compaudit scan), and every Herdr/hc pane
+  # starts `zsh -lic` (owner 2026-12-07, trace by session t92). enableCompletion
+  # stays on: it installs nix-zsh-completions, and /etc/zshenv still puts every
+  # Nix profile's share/zsh/site-functions on fpath for oh-my-zsh's compinit.
+  # bashcompinit goes too: no startup file calls `complete` (checked 2026-12-07).
+  programs.zsh.enableGlobalCompInit = false;
+  programs.zsh.enableBashCompletion = false;
+  programs.zsh.promptInit = "";
+
   # direnv hook in /etc/zshrc, so ~/.zshrc stays untouched.
   # pi: pi sessions and every process they start run under the utility QoS
   # clamp, so desktop apps win when the Mac is busy; the owner's own pane
