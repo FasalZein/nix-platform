@@ -44,10 +44,12 @@ in
     # No build limit (owner 2026-11-24): one job per core, and a job may use every core.
     max-jobs = "auto";
     cores = 0;
-    # Garbage-collect during builds when free space drops under 20 GiB,
-    # until 60 GiB are free.
-    min-free = gib 20;
-    max-free = gib 60;
+    # Garbage-collect during builds when free space drops under 5 GiB,
+    # until 20 GiB are free. The limit must stay under the disk's usual free
+    # space: at 20 GiB with 18 GiB free (2026-12-07), every devenv load ran a
+    # collection of 11 to 37 s and deleted the built shell env.
+    min-free = gib 5;
+    max-free = gib 20;
     extra-substituters = [ "https://devenv.cachix.org" ];
     extra-trusted-public-keys = [ "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=" ];
   };
