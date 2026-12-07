@@ -417,20 +417,17 @@ in
   programs.zsh.promptInit = "";
 
   # direnv hook in /etc/zshrc, so ~/.zshrc stays untouched.
-  # pi: pi sessions and every process they start run under the utility QoS
-  # clamp, so desktop apps win when the Mac is busy; the owner's own pane
-  # commands keep normal priority. On this Mac nice gives no lower CPU share;
-  # taskpolicy -b also throttles disk and network (evidence:
-  # ~/.pi/artifacts/scout/host-changes/report.md, Change 1). A function, not a
-  # file on PATH: pi-agent-config's tests resolve the pi command to find pi's
-  # package.
+  # pi runs at normal priority (owner 2026-12-07). The utility QoS clamp of
+  # 2026-11-17 (`taskpolicy -c utility` in a zsh function `pi`) kept pi and
+  # every process below it on the 4 efficiency cores: 9 to 28 times slower
+  # while the 10 performance cores were 34 to 39 % busy (evidence:
+  # ~/.pi/artifacts/pi-lean/load-diagnosis/REPORT.md). Do not wrap pi again.
   # restic-backup [plan]: one Backrest backup by hand; the call returns when the
   # backup ends. The schedule of plan mac-home-nightly is disabled (owner
   # 2026-11-17: backups run when the Mac is free). Backrest is a Homebrew
   # service with its API on loopback; restic runs inside that daemon.
   programs.zsh.interactiveShellInit = ''
     eval "$(${pkgs.direnv}/bin/direnv hook zsh)"
-    pi() { /usr/sbin/taskpolicy -c utility "$HOME/.bun/bin/pi" "$@"; }
     restic-backup() {
       local plan="mac-home-nightly" out
       [ -n "$1" ] && plan="$1"
