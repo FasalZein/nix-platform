@@ -55,6 +55,8 @@
       devenv-direnv = pkgs.callPackage ./packages/devenv-direnv.nix { };
       # Lean 4.36.0, the one version the statechart skill accepts; installed by home.packages in modules/home.nix.
       lean = pkgs.callPackage ./packages/lean.nix { };
+      # Pele 1.9.0 for the statechart skill's chart page; its folder is STATECHART_PELE in modules/darwin.nix.
+      pele = pkgs.callPackage ./packages/pele.nix { };
     };
 
     # Fails when a pinned tool reports a version other than expected-versions.nix.
@@ -252,6 +254,20 @@
         tail -5 build.log
         expect "program builds" "$rc" 0
         expect "program runs" "$(.lake/build/bin/prog 2>&1)" "sum 10"
+        [ $fail = 0 ] && touch $out
+      '';
+      # The Pele folder that STATECHART_PELE names holds package.json with
+      # version 1.9.0 and dist/pele.js, and Node imports that file and finds
+      # render, the function a chart page calls.
+      pele = pkgs.runCommand "pele-check" { } ''
+        dir=${self.packages.${system}.pele}
+        fail=0
+        expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fail=1; fi; }
+        expect "package.json version" "$(${pkgs.nodejs}/bin/node -p "require('$dir/package.json').version")" "1.9.0"
+        expect "dist/pele.js is a file" "$([ -f $dir/dist/pele.js ] && echo yes)" yes
+        expect "node imports dist/pele.js" \
+          "$(${pkgs.nodejs}/bin/node --input-type=module -e "const m = await import('$dir/dist/pele.js'); console.log(typeof m.render)")" \
+          function
         [ $fail = 0 ] && touch $out
       '';
       # The build runs nixpkgs' install check plus an import of @effect/sql-sqlite-bun.

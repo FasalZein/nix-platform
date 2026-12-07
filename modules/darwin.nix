@@ -24,6 +24,9 @@ let
   # skill through its Java stand-in everystate-java (issue #29).
   everystate = pkgs.callPackage ../packages/everystate.nix { };
 
+  # Pele 1.9.0, unpacked, for the chart page of pstack's statechart skill.
+  pele = pkgs.callPackage ../packages/pele.nix { };
+
   # Caps a log file in place; run by the worktree-idle-sweep and supertokens-log-cap agents.
   logSizeCap = lib.getExe (pkgs.callPackage ../packages/log-size-cap.nix { });
 in
@@ -490,6 +493,11 @@ in
     # which stay unset. Revisit if a tool that reads $JAVA is installed.
     JAVA = lib.getExe' everystate "everystate-java";
     TLA2TOOLS = "/nonexistent/tla2tools.jar";
+    # Pele for the chart page of pstack's statechart skill: the folder of the
+    # unpacked npm package (dist/pele.js, package.json). With it set the skill
+    # installs nothing (owner decision 2026-12-07). Global for the same reason
+    # as JAVA and TLA2TOOLS: agents run the skill from any shell.
+    STATECHART_PELE = "${pele}";
   };
 
   # Creates WT_ROOT at every switch. Activation runs as root, but mkdir runs
