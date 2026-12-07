@@ -120,6 +120,11 @@ in
       # launchd's 10 s throttle. A file from an earlier login is used at once.
       maxWaitSeconds = "300";
     in {
+      # ProcessType Interactive: without it launchd puts the job in the utility
+      # class, which macOS keeps on the 4 efficiency cores when they are busy
+      # (measured 2026-12-07, ~/.pi/artifacts/pi-lean/load-diagnosis/REPORT.md).
+      # Agents wait on this service, so it runs like an app.
+      ProcessType = "Interactive";
       ProgramArguments = [ (lib.getExe envFileExec) ninerouterEnvFile maxWaitSeconds (lib.getExe ninerouter) ];
       RunAtLoad = true;
       KeepAlive = true;
@@ -207,6 +212,11 @@ in
   launchd.user.agents.postgresql.serviceConfig =
     let home = config.users.users.tothemoon.home;
     in {
+      # ProcessType Interactive: without it launchd puts the job in the utility
+      # class, which macOS keeps on the 4 efficiency cores when they are busy
+      # (measured 2026-12-07, ~/.pi/artifacts/pi-lean/load-diagnosis/REPORT.md).
+      # Agents wait on this service, so it runs like an app.
+      ProcessType = "Interactive";
       StandardOutPath = "${home}/Library/Logs/postgresql.log";
       StandardErrorPath = "${home}/Library/Logs/postgresql.log";
     };
@@ -250,6 +260,11 @@ in
         postgresql_database_name: "supertokens"
       '';
     in {
+      # ProcessType Interactive: without it launchd puts the job in the utility
+      # class, which macOS keeps on the 4 efficiency cores when they are busy
+      # (measured 2026-12-07, ~/.pi/artifacts/pi-lean/load-diagnosis/REPORT.md).
+      # Agents wait on this service, so it runs like an app.
+      ProcessType = "Interactive";
       ProgramArguments = [ (lib.getExe supertokens) "${supertokensConfig}" ];
       RunAtLoad = true;
       KeepAlive = true;
