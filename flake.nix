@@ -53,7 +53,7 @@
       git-twig = pkgs.callPackage ./packages/git-twig.nix { };
       # devenv for direnv's `use devenv`, quiet when the load works; named in modules/home.nix.
       devenv-direnv = pkgs.callPackage ./packages/devenv-direnv.nix { };
-      # Lean 4.34.1, the one version the statechart skill accepts; installed by home.packages in modules/home.nix.
+      # Lean 4.36.0, the one version the statechart skill accepts; installed by home.packages in modules/home.nix.
       lean = pkgs.callPackage ./packages/lean.nix { };
     };
 
@@ -223,7 +223,7 @@
         expect "other caller: screen" "$(cat err)" "$(printf '%s\n' '• Evaluating shell' '  evaluating file /nix/store/x/default.nix')"
         [ $fail = 0 ] && touch $out
       '';
-      # The pinned Lean reports 4.34.1, accepts a proof that holds, refuses a
+      # The pinned Lean reports 4.36.0, accepts a proof that holds, refuses a
       # claim that is false, and builds a program that runs (the lean-check
       # skill runs a Lean model as a program). Only lean and lake are in bin,
       # so the toolchain's own clang never comes before the system's on PATH.
@@ -234,8 +234,8 @@
         expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fail=1; fi; }
         expect "names on PATH" "$(ls ${self.packages.${system}.lean}/bin | tr '\n' ' ')" "lake lean "
         lean --version | tee version
-        expect "version" "$(grep -c 'version 4.34.1,' version)" 1
-        expect "lake version" "$(lake --version | grep -c 'Lean version 4.34.1')" 1
+        expect "version" "$(grep -c 'version 4.36.0,' version)" 1
+        expect "lake version" "$(lake --version | grep -c 'Lean version 4.36.0')" 1
         cd $TMPDIR
         printf '%s\n' 'theorem holds (n : Nat) : n + 0 = n := by simp' > Holds.lean
         rc=0; lean Holds.lean > holds.log 2>&1 || rc=$?

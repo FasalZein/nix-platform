@@ -27,7 +27,7 @@
     (callPackage ../packages/ghui { })
     # `git twig` (git-twig 0.6.0): linked worktrees with copy-on-write files.
     (callPackage ../packages/git-twig.nix { })
-    # `lean` and `lake` 4.34.1: the one version the statechart skill's Lean mode accepts.
+    # `lean` and `lake` 4.36.0: the one version the statechart skill's Lean mode accepts.
     (callPackage ../packages/lean.nix { })
     lumen
     # Pinned by overlays/default.nix (versions in expected-versions.nix).
