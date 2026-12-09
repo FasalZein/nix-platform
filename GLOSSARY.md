@@ -1,6 +1,6 @@
 # nix-platform
 
-Machine configuration for the owner's Mac and the shared Nix pins and devenv module that every repository imports.
+The shared Nix pins, overlay, devenv module, packages and host modules that every repository and the owner's Macs import. The host configurations are in a private repository.
 
 ## Language
 
@@ -37,7 +37,7 @@ _Avoid_: prod key
 ### Versions and repos
 
 **Platform**:
-This repository: the host configuration, the shared overlay and the shared devenv module.
+This repository: the shared overlay and pins, the shared devenv module, the packages and the shared host modules (not the host configurations).
 _Avoid_: nix config, dotfiles
 
 **Pin**:
