@@ -1,5 +1,5 @@
 {
-  description = "nix-platform: nix-darwin + home-manager for MacBook-Pro-2, shared overlay and devenv module";
+  description = "nix-platform: shared Nix pins, overlay, devenv module, packages and nix-darwin/home-manager modules";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -11,7 +11,7 @@
 
   outputs = { self, nixpkgs, nix-darwin, home-manager, ... }:
   let
-    # Checks and packages run on this Mac only; the overlay itself works on every system.
+    # Checks and packages run on aarch64-darwin only; the overlay itself works on every system.
     system = "aarch64-darwin";
     pkgs = import nixpkgs { inherit system; overlays = [ self.overlays.default ]; };
     expected = import ./expected-versions.nix;
@@ -20,32 +20,39 @@
 
     devenvModules.default = ./devenv/devenv.nix;
 
+    # Shared host modules (ADR 0005). The host configurations that import them
+    # live in a private repository. darwinModules.common needs the host to set
+    # system.primaryUser and users.users.<primaryUser>.home.
+    darwinModules.common = ./modules/common.nix;
+    # A function: { extraImports ? [ ] } -> home-manager module for the primary user.
+    lib.homeModule = import ./modules/home.nix;
+
     packages.${system} = {
       inherit (pkgs) bun nodejs nodejs_22 nodejs_24 uv postgresql;
-      # Run by the launchd agent in modules/darwin.nix.
+      # Run by the launchd agent in a host module (private host repository).
       "9router" = pkgs.callPackage ./packages/9router.nix { };
-      # Run by the linux-builder ProxyCommand and idle timer in modules/darwin.nix.
+      # Run by the linux-builder ProxyCommand and idle timer in a host module (private host repository).
       linux-builder-on-demand = pkgs.callPackage ./packages/linux-builder-on-demand.nix { };
-      # Installed on PATH by modules/darwin.nix: the owner's 2password CLI for 1Password lookups.
+      # Installed on PATH by a host module (private host repository): the owner's 2password CLI for 1Password lookups.
       "2password" = pkgs.callPackage ./packages/2password { };
-      # Run by the secrets-render login agent in modules/darwin.nix.
+      # Run by the secrets-render login agent in a host module (private host repository).
       secrets-render = pkgs.callPackage ./packages/secrets-render.nix { };
       secrets-refresh = pkgs.callPackage ./packages/secrets-refresh.nix { };
-      # Run by the 9router launchd agent in modules/darwin.nix.
+      # Run by the 9router launchd agent in a host module (private host repository).
       env-file-exec = pkgs.callPackage ./packages/env-file-exec.nix { };
-      # Run by the supertokens-log-cap launchd agent in modules/darwin.nix.
+      # Run by the supertokens-log-cap launchd agent in a host module (private host repository).
       log-size-cap = pkgs.callPackage ./packages/log-size-cap.nix { };
-      # Run by the supertokens launchd agent in modules/darwin.nix.
+      # Run by the supertokens launchd agent in a host module (private host repository).
       supertokens = pkgs.callPackage ./packages/supertokens.nix { };
-      # Run by the memory-sampler launchd agent in modules/darwin.nix.
+      # Run by the memory-sampler launchd agent in a host module (private host repository).
       memory-sampler = pkgs.callPackage ./packages/memory-sampler.nix { };
-      # Installed by environment.systemPackages in modules/darwin.nix, for `wt new`.
+      # Installed by environment.systemPackages in a host module (private host repository), for `wt new`.
       wt-clonefile = pkgs.callPackage ./packages/wt-clonefile.nix { };
-      # Run by the worktrees-sweep launchd agent in modules/worktrees-sweep.nix.
+      # Run by the worktrees-sweep launchd agent of a host (private host repository).
       worktrees-sweep = pkgs.callPackage ./packages/worktrees-sweep.nix { };
-      # The TLA+ engine; installed, with everystate-java as JAVA, in modules/darwin.nix.
+      # The TLA+ engine; installed, with everystate-java as JAVA, in a host module (private host repository).
       everystate = pkgs.callPackage ./packages/everystate.nix { };
-      # Report-only landmines lint for agent commits; installed in modules/darwin.nix.
+      # Report-only landmines lint for agent commits; installed in a host module (private host repository).
       ts-gate = pkgs.callPackage ./packages/ts-gate { };
       # ghui 0.9.1 over nixpkgs' older ghui; installed by home.packages in modules/home.nix.
       ghui = pkgs.callPackage ./packages/ghui { };
@@ -55,7 +62,7 @@
       devenv-direnv = pkgs.callPackage ./packages/devenv-direnv.nix { };
       # Lean 4.36.0, the one version the statechart skill accepts; installed by home.packages in modules/home.nix.
       lean = pkgs.callPackage ./packages/lean.nix { };
-      # Pele 1.9.0 for the statechart skill's chart page; its folder is STATECHART_PELE in modules/darwin.nix.
+      # Pele 1.9.0 for the statechart skill's chart page; its folder is STATECHART_PELE in a host module (private host repository).
       pele = pkgs.callPackage ./packages/pele.nix { };
     };
 
@@ -76,9 +83,11 @@
         check ghui "$(${pkgs.lib.getExe self.packages.${system}.ghui} --version)" "${expected.ghui}"
         [ "$fail" = 0 ] && touch $out
       '';
-      # Evaluates and builds the whole system (modules, home-manager, launchd
-      # plists, activation scripts), so a broken module fails the check (#32).
-      darwin-system = self.darwinConfigurations."MacBook-Pro-2".system;
+      # Evaluates and builds a whole system from the shared modules
+      # (home-manager, launchd plists, activation scripts), so a broken shared
+      # module fails the check (#32). Host systems are checked in the private
+      # host repository (ADR 0005).
+      shared-modules-system = self.darwinConfigurations.example.system;
       # Builds the package; the tarball hash pins the app version.
       "9router" = self.packages.${system}."9router";
       # writeShellApplication runs shellcheck on the script.
@@ -558,79 +567,24 @@
         RENDERED=$TMPDIR/missing zsh -f -c 'source $TMPDIR/loader.zsh && [[ -z ''${PLAIN-} ]]'
         touch $out
       '';
-
-      # modules/stale-system-notice.zsh against fixtures: equal, different,
-      # dirty, missing repository, missing version file, null revision; HEAD
-      # from a loose ref, packed-refs, a detached HEAD and a reftable
-      # repository (the git fallback).
-      stale-system-notice = pkgs.runCommand "stale-system-notice" {
-        nativeBuildInputs = [ pkgs.git pkgs.zsh ];
-        notice = builtins.replaceStrings [ "@darwinVersionJson@" "@platformRepo@" ] [ "$JSON" "$REPO" ]
-          (builtins.readFile ./modules/stale-system-notice.zsh);
-      } ''
-        export HOME=$TMPDIR
-        printf '%s\n' "$notice" > $TMPDIR/notice.zsh
-        git init -q $TMPDIR/repo
-        git -C $TMPDIR/repo -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
-        rev=$(git -C $TMPDIR/repo rev-parse HEAD)
-        short=$(printf %.7s $rev)
-        version() { printf '{\n  "configurationRevision": "%s",\n  "darwinLabel": "x"\n}\n' "$1" > $TMPDIR/v.json; }
-        # The notice's stdout and stderr; a non-zero exit shows as "rc=N".
-        run() { JSON=$1 REPO=$2 zsh -f -c 'source $TMPDIR/notice.zsh' 2>&1 || echo "rc=$?"; }
-        fail=0
-        expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fail=1; fi; }
-        # HOME is TMPDIR, so the notice shows the repository as ~/repo.
-        hint="apply with: cd ~/repo && sudo darwin-rebuild switch --flake .#MacBook-Pro-2"
-        version $rev
-        expect equal "$(run $TMPDIR/v.json $TMPDIR/repo)" ""
-        version 0123456789abcdef0123456789abcdef01234567
-        expect different "$(run $TMPDIR/v.json $TMPDIR/repo)" \
-          "nix-platform: active system is 0123456, ~/repo HEAD is $short; $hint"
-        version $rev-dirty
-        expect dirty "$(run $TMPDIR/v.json $TMPDIR/repo)" \
-          "nix-platform: active system is $short-dirty, ~/repo HEAD is $short; $hint"
-        expect missing-repo "$(run $TMPDIR/v.json $TMPDIR/absent)" ""
-        expect missing-json "$(run $TMPDIR/absent.json $TMPDIR/repo)" ""
-        printf '{\n  "configurationRevision": null\n}\n' > $TMPDIR/v.json
-        expect null-revision "$(run $TMPDIR/v.json $TMPDIR/repo)" ""
-        # Each HEAD layout: equal is silent, different names the HEAD.
-        layout() {
-          version $2
-          expect "$1 equal" "$(run $TMPDIR/v.json $3)" ""
-          version 0123456789abcdef0123456789abcdef01234567
-          expect "$1 different" "$(run $TMPDIR/v.json $3)" \
-            "nix-platform: active system is 0123456, ~/''${3#$TMPDIR/} HEAD is $(printf %.7s $2); apply with: cd ~/''${3#$TMPDIR/} && sudo darwin-rebuild switch --flake .#MacBook-Pro-2"
-        }
-        git -C $TMPDIR/repo -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
-        rev2=$(git -C $TMPDIR/repo rev-parse HEAD)
-        layout loose-ref $rev2 $TMPDIR/repo
-        git -C $TMPDIR/repo pack-refs --all
-        [ ! -e $TMPDIR/repo/.git/refs/heads/$(git -C $TMPDIR/repo branch --show-current) ] || { echo "FAIL fixture: ref still loose"; fail=1; }
-        layout packed-ref $rev2 $TMPDIR/repo
-        git -C $TMPDIR/repo checkout -q --detach $rev
-        layout detached $rev $TMPDIR/repo
-        git init -q --ref-format=reftable $TMPDIR/rt
-        git -C $TMPDIR/rt -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
-        layout reftable $(git -C $TMPDIR/rt rev-parse HEAD) $TMPDIR/rt
-        [ $fail = 0 ] && touch $out
-      '';
     };
 
-    darwinConfigurations."MacBook-Pro-2" = nix-darwin.lib.darwinSystem {
+    # A host with a placeholder user ("example") built from the shared
+    # modules only, so a broken shared module fails here and not first in a
+    # host repository (ADR 0005).
+    darwinConfigurations.example = nix-darwin.lib.darwinSystem {
       modules = [
-        ./modules/darwin.nix
+        self.darwinModules.common
         {
-          system.configurationRevision = self.rev or self.dirtyRev or null;
-          # System and home-manager packages (useGlobalPkgs) get the pinned bun, node and uv.
+          system.primaryUser = "example";
+          users.users.example.home = "/Users/example";
           nixpkgs.overlays = [ self.overlays.default ];
         }
         home-manager.darwinModules.home-manager
         {
           home-manager.useGlobalPkgs = true;
           home-manager.useUserPackages = true;
-          # Existing dotfiles are moved aside, never overwritten.
-          home-manager.backupFileExtension = "before-hm";
-          home-manager.users.tothemoon = import ./modules/home.nix;
+          home-manager.users.example = self.lib.homeModule { };
         }
       ];
     };

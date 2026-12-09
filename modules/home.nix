@@ -1,9 +1,15 @@
-{ pkgs, ... }:
+# Home of the primary user on every host (packages, direnv); flake output
+# lib.homeModule. A host calls it with its extra home modules and passes the
+# module it returns to home-manager:
+#   home-manager.users.<user> = nix-platform.lib.homeModule { extraImports = [ ... ]; };
+{ extraImports ? [ ] }:
+{ pkgs, lib, ... }:
 
 {
-  imports = [ ./worktrees-sweep.nix ];
+  imports = extraImports;
 
-  home.stateVersion = "25.11";
+  # Default: a host may set the stateVersion of its own install.
+  home.stateVersion = lib.mkDefault "25.11";
 
   home.packages = with pkgs; [
     devenv
