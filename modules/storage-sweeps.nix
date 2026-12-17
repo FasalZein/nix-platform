@@ -11,6 +11,10 @@
 #     folders, 7 for .backup, 2 for temp entries) are not approved yet; the
 #     list lands in the launchd log for the owner to read. Add "--delete" to
 #     their arguments once approved.
+# What runs is pinned: packages/storage-sweep.nix runs a sweep only when its
+# file and lib/sweep.sh match packages/storage-sweep-hashes.nix. A change in
+# ~/.pi/agent/bin needs a new hash there and a rebuild (an owner step); until
+# then the job logs "not run" and exits 3.
 # Logs: ~/Library/Logs/<name>.log (the list), ~/.pi/artifacts/storage/<name>.log
 # (one line per removal).
 { config, lib, pkgs, ... }:

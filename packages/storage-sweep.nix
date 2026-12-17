@@ -3,29 +3,37 @@
 # ~/.pi/artifacts/retro-2026-12-17/storage-trash.md sections 6 and 7):
 #   trash-expire     removes ~/.Trash items that entered the Trash > N days ago
 #   artifacts-sweep  task folders and .backup entries of ~/.pi/artifacts
-#   tmp-sweep        old, unheld top-level entries of $TMPDIR and /private/tmp
-# Each lists only, unless given --delete. The sweeps are scripts for the BSD
-# tools of macOS (stat -f, date -r, du -P, lsof, ps), so they run with the
-# system PATH only. The launchd log (STORAGE_SWEEP_LOG) and the sweep's
-# removal log (~/.pi/artifacts/storage/<sweep>.log) are capped at 10 MB first,
-# emptied in place (see log-size-cap.nix).
+#   tmp-sweep        old, allowlisted, unheld leftovers in the user temp folder and /private/tmp
+# Each lists only, unless given --delete.
+# Pinned: the wrapper copies the sweep and lib/sweep.sh into a private folder,
+# checks each copy's sha256 against storage-sweep-hashes.nix and runs the copy
+# only when both match (exit 3 otherwise). So a later commit in ~/.pi/agent
+# changes nothing at 04:00 until the owner updates the hashes and rebuilds.
+# The copy runs under /bin/bash with a cleared environment (HOME and the
+# system PATH only: BSD stat, du, date, lsof, ps), so no SWEEP_* test variable
+# reaches it. The launchd log (STORAGE_SWEEP_LOG) and the removal log
+# (~/.pi/artifacts/storage/<sweep>.log) are capped at 10 MB first, emptied in
+# place (see log-size-cap.nix).
 # Usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep> [args...]
-{ writeShellApplication, callPackage }:
+{ writeShellApplication, callPackage, coreutils, storageSweepHashes ? import ./storage-sweep-hashes.nix }:
 
 let
   cap = callPackage ./log-size-cap.nix { };
 in
 writeShellApplication {
   name = "storage-sweep";
-  runtimeInputs = [ ];
+  runtimeInputs = [ coreutils ];
   text = ''
     case "''${1:-}" in
-      trash-expire | artifacts-sweep | tmp-sweep) ;;
+      trash-expire) want=${storageSweepHashes."trash-expire"} ;;
+      artifacts-sweep) want=${storageSweepHashes."artifacts-sweep"} ;;
+      tmp-sweep) want=${storageSweepHashes."tmp-sweep"} ;;
       *)
         echo "usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep> [args...]" >&2
         exit 64
         ;;
     esac
+    want_lib=${storageSweepHashes."lib/sweep.sh"}
     name=$1
     shift
     max=$((10 * 1024 * 1024))
@@ -33,8 +41,25 @@ writeShellApplication {
       ${cap}/bin/log-size-cap "$max" "$STORAGE_SWEEP_LOG" || true
     fi
     ${cap}/bin/log-size-cap "$max" "$HOME/.pi/artifacts/storage/$name.log" || true
-    echo "$(/bin/date +%Y-%m-%dT%H:%M:%S%z) storage-sweep: $name $*"
-    export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-    exec "$HOME/.pi/agent/bin/$name" "$@"
+    echo "$(date +%Y-%m-%dT%H:%M:%S%z) storage-sweep: $name $*"
+    src=$HOME/.pi/agent/bin
+    work=$(mktemp -d "''${TMPDIR:-/tmp}/storage-sweep.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    mkdir "$work/lib"
+    cp "$src/$name" "$work/$name"
+    cp "$src/lib/sweep.sh" "$work/lib/sweep.sh"
+    pin() {
+      local got
+      got=$(sha256sum "$1" | cut -d' ' -f1)
+      if [ "$got" != "$2" ]; then
+        echo "storage-sweep: $3 has sha256 $got, the approved one is $2 (storage-sweep-hashes.nix); not run" >&2
+        exit 3
+      fi
+    }
+    pin "$work/$name" "$want" "$src/$name"
+    pin "$work/lib/sweep.sh" "$want_lib" "$src/lib/sweep.sh"
+    rc=0
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash "$work/$name" "$@" || rc=$?
+    exit "$rc"
   '';
 }

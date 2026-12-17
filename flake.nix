@@ -107,6 +107,24 @@
       worktrees-sweep = self.packages.${system}.worktrees-sweep;
       # writeShellApplication runs shellcheck on the script.
       storage-sweep = self.packages.${system}.storage-sweep;
+      # The pin: a sweep whose content differs from storage-sweep-hashes.nix is
+      # not run (exit 3, nothing executed); a name outside the three exits 64.
+      storage-sweep-pin = pkgs.runCommand "storage-sweep-pin" { } ''
+        export HOME=$PWD/home TMPDIR=$PWD
+        mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
+        printf '#!/bin/bash\ntouch %s/ran\n' "$PWD" > $HOME/.pi/agent/bin/trash-expire
+        printf '# shellcheck shell=bash\n' > $HOME/.pi/agent/bin/lib/sweep.sh
+        rc=0
+        ${self.packages.${system}.storage-sweep}/bin/storage-sweep trash-expire --delete > out 2>&1 || rc=$?
+        cat out
+        [ "$rc" = 3 ]
+        grep -q 'not run' out
+        [ ! -e ran ]
+        rc=0
+        ${self.packages.${system}.storage-sweep}/bin/storage-sweep rm > out 2>&1 || rc=$?
+        [ "$rc" = 64 ]
+        touch $out
+      '';
       # everystate-java, spawned as statechart spawns $JAVA (one executable,
       # no shell, -cp <jar> tlc2.TLC -tool ...; the jar path need not exist),
       # finds the violated invariant and prints TLC's trace in -tool form, the
