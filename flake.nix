@@ -26,6 +26,10 @@
     darwinModules.common = ./modules/common.nix;
     # A function: { extraImports ? [ ] } -> home-manager module for the primary user.
     lib.homeModule = import ./modules/home.nix;
+    # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (trash-expire
+    # with --delete, artifacts-sweep and tmp-sweep list only). A host adds it to
+    # the extraImports of lib.homeModule.
+    homeModules.storageSweeps = ./modules/storage-sweeps.nix;
 
     packages.${system} = {
       inherit (pkgs) bun nodejs nodejs_22 nodejs_24 uv postgresql;
@@ -50,6 +54,8 @@
       wt-clonefile = pkgs.callPackage ./packages/wt-clonefile.nix { };
       # Run by the worktrees-sweep launchd agent of a host (private host repository).
       worktrees-sweep = pkgs.callPackage ./packages/worktrees-sweep.nix { };
+      # Run by the launchd agents of homeModules.storageSweeps (modules/storage-sweeps.nix).
+      storage-sweep = pkgs.callPackage ./packages/storage-sweep.nix { };
       # The TLA+ engine; installed, with everystate-java as JAVA, in a host module (private host repository).
       everystate = pkgs.callPackage ./packages/everystate.nix { };
       # Report-only landmines lint for agent commits; installed in a host module (private host repository).
@@ -99,6 +105,8 @@
       env-file-exec = self.packages.${system}.env-file-exec;
       # writeShellApplication runs shellcheck on the script.
       worktrees-sweep = self.packages.${system}.worktrees-sweep;
+      # writeShellApplication runs shellcheck on the script.
+      storage-sweep = self.packages.${system}.storage-sweep;
       # everystate-java, spawned as statechart spawns $JAVA (one executable,
       # no shell, -cp <jar> tlc2.TLC -tool ...; the jar path need not exist),
       # finds the violated invariant and prints TLC's trace in -tool form, the
@@ -584,7 +592,8 @@
         {
           home-manager.useGlobalPkgs = true;
           home-manager.useUserPackages = true;
-          home-manager.users.example = self.lib.homeModule { };
+          # With the opt-in storage sweeps, so their plists are built too.
+          home-manager.users.example = self.lib.homeModule { extraImports = [ self.homeModules.storageSweeps ]; };
         }
       ];
     };
