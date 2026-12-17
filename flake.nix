@@ -26,6 +26,10 @@
     darwinModules.common = ./modules/common.nix;
     # A function: { extraImports ? [ ] } -> home-manager module for the primary user.
     lib.homeModule = import ./modules/home.nix;
+    # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (trash-expire
+    # with --delete, artifacts-sweep and tmp-sweep list only). A host adds it to
+    # the extraImports of lib.homeModule.
+    homeModules.storageSweeps = ./modules/storage-sweeps.nix;
 
     packages.${system} = {
       inherit (pkgs) bun nodejs nodejs_22 nodejs_24 uv postgresql;
@@ -50,6 +54,8 @@
       wt-clonefile = pkgs.callPackage ./packages/wt-clonefile.nix { };
       # Run by the worktrees-sweep launchd agent of a host (private host repository).
       worktrees-sweep = pkgs.callPackage ./packages/worktrees-sweep.nix { };
+      # Run by the launchd agents of homeModules.storageSweeps (modules/storage-sweeps.nix).
+      storage-sweep = pkgs.callPackage ./packages/storage-sweep.nix { };
       # The TLA+ engine; installed, with everystate-java as JAVA, in a host module (private host repository).
       everystate = pkgs.callPackage ./packages/everystate.nix { };
       # Report-only landmines lint for agent commits; installed in a host module (private host repository).
@@ -99,6 +105,67 @@
       env-file-exec = self.packages.${system}.env-file-exec;
       # writeShellApplication runs shellcheck on the script.
       worktrees-sweep = self.packages.${system}.worktrees-sweep;
+      # writeShellApplication runs shellcheck on the script.
+      storage-sweep = self.packages.${system}.storage-sweep;
+      # The pin: a sweep whose content differs from storage-sweep-hashes.nix is
+      # not run (exit 3, nothing executed); a name outside the three exits 64.
+      storage-sweep-pin = pkgs.runCommand "storage-sweep-pin" { } ''
+        export HOME=$PWD/home TMPDIR=$PWD
+        mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
+        printf '#!/bin/bash\ntouch %s/ran\n' "$PWD" > $HOME/.pi/agent/bin/trash-expire
+        printf '# shellcheck shell=bash\n' > $HOME/.pi/agent/bin/lib/sweep.sh
+        rc=0
+        ${self.packages.${system}.storage-sweep}/bin/storage-sweep trash-expire --delete > out 2>&1 || rc=$?
+        cat out
+        [ "$rc" = 3 ]
+        grep -q 'not run' out
+        [ ! -e ran ]
+        rc=0
+        ${self.packages.${system}.storage-sweep}/bin/storage-sweep rm > out 2>&1 || rc=$?
+        [ "$rc" = 64 ]
+        touch $out
+      '';
+      # The second pin and the notice: with the sweep's hash right and lib/sweep.sh
+      # changed, nothing runs (exit 3) and a notification is posted; with both
+      # right the sweep runs, and its non-zero exit posts its last error line.
+      storage-sweep-pin-lib =
+        let
+          sweepText = "#!/bin/bash\ntouch \"$HOME/ran\"\necho 'artifacts-sweep: keep list: line names no existing path under /x: w/t-gl*' >&2\nexit 2\n";
+          libText = "# shellcheck shell=bash\n";
+          sweepFile = pkgs.writeText "fake-sweep" sweepText;
+          libFile = pkgs.writeText "fake-lib" libText;
+          fakeNotifier = pkgs.writeShellScript "fake-notifier" ''printf '%s\n' "$@" >> "$NOTIFY_LOG"'';
+          wrap = lib: (pkgs.callPackage ./packages/storage-sweep.nix {
+            notifier = "${fakeNotifier}";
+            storageSweepHashes = {
+              "trash-expire" = "unused"; "tmp-sweep" = "unused";
+              "artifacts-sweep" = builtins.hashString "sha256" sweepText;
+              "lib/sweep.sh" = builtins.hashString "sha256" lib;
+            };
+          });
+          libWrong = wrap "# another lib\n";
+          libRight = wrap libText;
+        in
+        pkgs.runCommand "storage-sweep-pin-lib" { } ''
+          export HOME=$PWD/home TMPDIR=$PWD NOTIFY_LOG=$PWD/notices
+          mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
+          cp ${sweepFile} $HOME/.pi/agent/bin/artifacts-sweep
+          cp ${libFile} $HOME/.pi/agent/bin/lib/sweep.sh
+          rc=0
+          ${libWrong}/bin/storage-sweep artifacts-sweep > out 2>&1 || rc=$?
+          cat out
+          [ "$rc" = 3 ]
+          grep -q 'lib/sweep.sh has sha256 .*not run' out
+          [ ! -e $HOME/ran ]
+          grep -q 'artifacts-sweep exited 3: not run' notices
+          rc=0
+          ${libRight}/bin/storage-sweep artifacts-sweep > out 2>&1 || rc=$?
+          cat out notices
+          [ "$rc" = 2 ]
+          [ -e $HOME/ran ]
+          grep -q 'artifacts-sweep exited 2: artifacts-sweep: keep list: line names no existing path under /x: w/t-gl\*' notices
+          touch $out
+        '';
       # everystate-java, spawned as statechart spawns $JAVA (one executable,
       # no shell, -cp <jar> tlc2.TLC -tool ...; the jar path need not exist),
       # finds the violated invariant and prints TLC's trace in -tool form, the
@@ -584,7 +651,8 @@
         {
           home-manager.useGlobalPkgs = true;
           home-manager.useUserPackages = true;
-          home-manager.users.example = self.lib.homeModule { };
+          # With the opt-in storage sweeps, so their plists are built too.
+          home-manager.users.example = self.lib.homeModule { extraImports = [ self.homeModules.storageSweeps ]; };
         }
       ];
     };
