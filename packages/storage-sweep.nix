@@ -14,8 +14,12 @@
 # reaches it. The launchd log (STORAGE_SWEEP_LOG) and the removal log
 # (~/.pi/artifacts/storage/<sweep>.log) are capped at 10 MB first, emptied in
 # place (see log-size-cap.nix).
+# A run that ends non-zero (a bad keep line, no Full Disk Access, a pin
+# mismatch, a failed log write) also posts a macOS notification through
+# osascript (Notification Center, part of macOS; no new service), with the
+# last error line and the log path.
 # Usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep> [args...]
-{ writeShellApplication, callPackage, coreutils, storageSweepHashes ? import ./storage-sweep-hashes.nix }:
+{ writeShellApplication, callPackage, coreutils, storageSweepHashes ? import ./storage-sweep-hashes.nix, notifier ? "/usr/bin/osascript" }:
 
 let
   cap = callPackage ./log-size-cap.nix { };
@@ -48,18 +52,29 @@ writeShellApplication {
     mkdir "$work/lib"
     cp "$src/$name" "$work/$name"
     cp "$src/lib/sweep.sh" "$work/lib/sweep.sh"
+    notify() {
+      local msg="$name exited $1: $2 (log: ''${STORAGE_SWEEP_LOG:-launchd log})"
+      if [ -x "${notifier}" ]; then
+        "${notifier}" -e 'on run argv' -e 'display notification (item 1 of argv) with title "storage-sweep"' -e 'end run' "$msg" >/dev/null 2>&1 || true
+      fi
+    }
     pin() {
       local got
       got=$(sha256sum "$1" | cut -d' ' -f1)
       if [ "$got" != "$2" ]; then
         echo "storage-sweep: $3 has sha256 $got, the approved one is $2 (storage-sweep-hashes.nix); not run" >&2
+        notify 3 "not run: $3 differs from the approved copy"
         exit 3
       fi
     }
     pin "$work/$name" "$want" "$src/$name"
     pin "$work/lib/sweep.sh" "$want_lib" "$src/lib/sweep.sh"
     rc=0
-    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash "$work/$name" "$@" || rc=$?
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash "$work/$name" "$@" 2> "$work/err" || rc=$?
+    cat "$work/err" >&2
+    if [ "$rc" != 0 ]; then
+      notify "$rc" "$(tail -n 1 "$work/err")"
+    fi
     exit "$rc"
   '';
 }

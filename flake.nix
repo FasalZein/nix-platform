@@ -125,6 +125,47 @@
         [ "$rc" = 64 ]
         touch $out
       '';
+      # The second pin and the notice: with the sweep's hash right and lib/sweep.sh
+      # changed, nothing runs (exit 3) and a notification is posted; with both
+      # right the sweep runs, and its non-zero exit posts its last error line.
+      storage-sweep-pin-lib =
+        let
+          sweepText = "#!/bin/bash\ntouch \"$HOME/ran\"\necho 'artifacts-sweep: keep list: line names no existing path under /x: w/t-gl*' >&2\nexit 2\n";
+          libText = "# shellcheck shell=bash\n";
+          sweepFile = pkgs.writeText "fake-sweep" sweepText;
+          libFile = pkgs.writeText "fake-lib" libText;
+          fakeNotifier = pkgs.writeShellScript "fake-notifier" ''printf '%s\n' "$@" >> "$NOTIFY_LOG"'';
+          wrap = lib: (pkgs.callPackage ./packages/storage-sweep.nix {
+            notifier = "${fakeNotifier}";
+            storageSweepHashes = {
+              "trash-expire" = "unused"; "tmp-sweep" = "unused";
+              "artifacts-sweep" = builtins.hashString "sha256" sweepText;
+              "lib/sweep.sh" = builtins.hashString "sha256" lib;
+            };
+          });
+          libWrong = wrap "# another lib\n";
+          libRight = wrap libText;
+        in
+        pkgs.runCommand "storage-sweep-pin-lib" { } ''
+          export HOME=$PWD/home TMPDIR=$PWD NOTIFY_LOG=$PWD/notices
+          mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
+          cp ${sweepFile} $HOME/.pi/agent/bin/artifacts-sweep
+          cp ${libFile} $HOME/.pi/agent/bin/lib/sweep.sh
+          rc=0
+          ${libWrong}/bin/storage-sweep artifacts-sweep > out 2>&1 || rc=$?
+          cat out
+          [ "$rc" = 3 ]
+          grep -q 'lib/sweep.sh has sha256 .*not run' out
+          [ ! -e $HOME/ran ]
+          grep -q 'artifacts-sweep exited 3: not run' notices
+          rc=0
+          ${libRight}/bin/storage-sweep artifacts-sweep > out 2>&1 || rc=$?
+          cat out notices
+          [ "$rc" = 2 ]
+          [ -e $HOME/ran ]
+          grep -q 'artifacts-sweep exited 2: artifacts-sweep: keep list: line names no existing path under /x: w/t-gl\*' notices
+          touch $out
+        '';
       # everystate-java, spawned as statechart spawns $JAVA (one executable,
       # no shell, -cp <jar> tlc2.TLC -tool ...; the jar path need not exist),
       # finds the violated invariant and prints TLC's trace in -tool form, the
