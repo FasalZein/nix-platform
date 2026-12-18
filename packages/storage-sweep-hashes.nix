@@ -1,16 +1,18 @@
 # The approved content of the storage sweeps in ~/.pi/agent (sha256 of each
 # file). storage-sweep runs a sweep only when its copy matches, so what runs
 # at 04:00 changes only when the owner changes this file and rebuilds.
-# Source: ~/.pi/agent branch scratch-jobs-55a9a8ec, commit 6172e1c
-# (2026-12-18): scratch-sweep and artifacts-archive new; lib/sweep.sh with the
-# shared keep list, task selection and process snapshot and the permission
-# repair before rm; tmp-sweep and artifacts-sweep moved onto those functions;
-# trash-expire unchanged since commit 6515f51 (2026-12-17).
+# Source: ~/.pi/agent branch scratch-jobs-55a9a8ec, commit 4af40c6
+# (2026-12-18, after review): lib/sweep.sh with the mount-point guard and
+# the -execdir permission repair; artifacts-archive reworked; tmp-sweep and
+# scratch-sweep keep an entry with a mount inside. trash-expire unchanged
+# since commit 6515f51 (2026-12-17). launchd runs only tmp-sweep and
+# scratch-sweep from this list; trash-expire and artifacts-archive run from
+# pi (owner 2026-12-18), artifacts-sweep by hand.
 {
   "trash-expire" = "cce22cc1ea41d54a204fbef5c2b6453a99ca9cc5e2af9c9247e7a69b4e5b9ad1";
-  "tmp-sweep" = "5da7935dcaecef3e14e5d7fed9b6f6ab72188fee8b48c9d8497ae933d0ba3216";
+  "tmp-sweep" = "e2e3986caa1316d116520aed9933d8ed7da7f30c48126c150bb12b33b0c5fcd1";
   "artifacts-sweep" = "efe6d3aeb2079caebb840b22e839ebc2d472dc3ae95a3f4529c5fadd11ae17d6";
-  "scratch-sweep" = "2bc6963d14406321782700c7ee9261f1e1f41615d1d1d87b5faaabff0e1e5284";
-  "artifacts-archive" = "659a74200b408ecd917ed1fc2c0a0f9c32778b6a766d40b899cdbe2ca9a4781f";
-  "lib/sweep.sh" = "35f2216fae2fce661368554be7151490ccf24e0c53829246de55e19b055a75f3";
+  "scratch-sweep" = "e8eb001f1d85d4af9d9520bd43c17b50bd0f5d3a5731d0d2dfd0a9e625380532";
+  "artifacts-archive" = "de784e2d93111e13b298bf7f31cc85235a2e6710779fc70984c38f90eb15a55e";
+  "lib/sweep.sh" = "4cb4ff5e1d7e95ee02818d404c2665af2879e65858a6622608e0b58dd2bbebc3";
 }

@@ -26,9 +26,9 @@
     darwinModules.common = ./modules/common.nix;
     # A function: { extraImports ? [ ] } -> home-manager module for the primary user.
     lib.homeModule = import ./modules/home.nix;
-    # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (trash-expire,
-    # tmp-sweep and scratch-sweep with --delete, artifacts-archive with --move
-    # when the host sets storageSweeps.artifactsArchive.dest) and the low-space
+    # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (tmp-sweep
+    # and scratch-sweep with --delete; trash-expire and artifacts-archive run
+    # from pi since 2026-12-18) and the low-space
     # warning disk-free-alarm. A host adds it to
     # the extraImports of lib.homeModule.
     homeModules.storageSweeps = ./modules/storage-sweeps.nix;
@@ -225,14 +225,14 @@
           grep -q 'artifacts-archive exited 3: not run' notices
           touch $out
         '';
-      # The module: with the destination set, the launchd agents and their
-      # arguments; without it, no artifacts-archive agent and no artifacts-sweep agent.
+      # The module: launchd runs tmp-sweep, scratch-sweep and disk-free-alarm;
+      # trash-expire and artifacts-archive run from pi (owner 2026-12-18), and
+      # artifacts-sweep has no agent.
       storage-sweeps-module =
         let
-          evalWith = extra: (pkgs.lib.evalModules {
+          agents = (pkgs.lib.evalModules {
             modules = [
               ./modules/storage-sweeps.nix
-              extra
               {
                 options.home.homeDirectory = pkgs.lib.mkOption { type = pkgs.lib.types.str; };
                 options.launchd.agents = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; };
@@ -241,18 +241,12 @@
               }
             ];
           }).config.launchd.agents;
-          withDest = evalWith { storageSweeps.artifactsArchive.dest = "/Volumes/A B/pi-artifacts"; };
-          without = evalWith { };
-          args = a: builtins.tail (builtins.tail a.config.ProgramArguments) ;
+          args = a: builtins.tail (builtins.tail a.config.ProgramArguments);
           ok =
-            args withDest.scratch-sweep == [ "--delete" "--days" "7" ]
-            && withDest.scratch-sweep.config.StartCalendarInterval == [{ Hour = 4; Minute = 0; }]
-            && args withDest.artifacts-archive == [ "--move" "--days" "14" "--dest" "/Volumes/A B/pi-artifacts" ]
-            && withDest.artifacts-archive.config.StartOnMount
-            && withDest.artifacts-archive.config.StartCalendarInterval == [{ Hour = 4; Minute = 0; }]
-            && !(without ? artifacts-archive)
-            && !(withDest ? artifacts-sweep)
-            && args withDest.tmp-sweep == [ "--delete" "--days" "1" ];
+            builtins.attrNames agents == [ "disk-free-alarm" "scratch-sweep" "tmp-sweep" ]
+            && args agents.scratch-sweep == [ "--delete" "--days" "7" ]
+            && agents.scratch-sweep.config.StartCalendarInterval == [{ Hour = 4; Minute = 0; }]
+            && args agents.tmp-sweep == [ "--delete" "--days" "1" ];
         in
         assert ok; pkgs.runCommand "storage-sweeps-module" { } "touch $out";
       # writeShellApplication runs shellcheck on the script.

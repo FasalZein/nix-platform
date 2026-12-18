@@ -4,28 +4,22 @@
 # homeModules.storageSweeps; a host turns them on by adding it to the
 # extraImports of lib.homeModule. Labels org.nix-community.home.<name>.
 # launchd runs a missed run once after the Mac wakes.
-#   trash-expire --delete --days 7: approved (shell-guard keeps moving rm
-#     targets to the Trash; this bounds the Trash to 7 days of deletes). It
-#     deletes with /bin/rm -rf only top-level items of ~/.Trash whose ctime is
-#     older than 7 days, after checking each resolved parent is ~/.Trash.
+#   trash-expire and artifacts-archive: no agent here since 2026-12-18.
+#     macOS refuses launchd jobs read access to ~/.Trash and to the external
+#     SSD; the owner chose "Run them from pi, once a day": a pi session start
+#     runs trash-expire --delete --days 7 and artifacts-archive --move
+#     --days 14 at most once a day in the background, from the terminal that
+#     already has the access (the runner lives in ~/.pi/agent).
 #   tmp-sweep --delete --days 1: approved 2026-12-18 ("On now, leftovers
 #     older than 1 day"). It deletes allowlisted, unheld leftovers of tests
 #     and agents in the user temp folder and /private/tmp older than 1 day.
 #   scratch-sweep --delete --days 7: approved 2026-12-18 ("7 days", "Delete
 #     it"). It deletes top-level entries of ~/.pi/scratch (the per-session
 #     work folders) where nothing changed for 7 days and no process holds them.
-#   artifacts-archive --move --days 14 --dest <storageSweeps.artifactsArchive.dest>:
-#     approved 2026-12-18. Only when the host sets the destination (no
-#     default: this repository names no host path). Task folders of
-#     ~/.pi/artifacts unchanged for 14 days are copied to the destination,
-#     compared file by file, and replaced by their *.md files and a MOVED.txt.
-#     At 04:00 and on every volume mount (launchd StartOnMount: no polling, no
-#     extra service); a run while the destination volume is not mounted logs
-#     "not mounted" and exits 0.
 #   artifacts-sweep: no agent since 2026-12-18. ~/.pi/artifacts holds only
 #     results and no job deletes there (owner decision 2026-12-18);
-#     artifacts-archive took over the task folders, with the same selection
-#     rule (lib/sweep.sh). The script stays for a listing by hand.
+#     artifacts-archive (run from pi) took over the task folders, with the
+#     same selection rule (lib/sweep.sh). The script stays for a listing by hand.
 #   disk-free-alarm (packages/disk-free-alarm.nix): every 600 s and at load,
 #     a macOS notification when /System/Volumes/Data has less free space than
 #     storageSweeps.diskFreeAlarm.limitGiB (owner decision 2026-12-18), then
@@ -43,9 +37,9 @@ let
   home = config.home.homeDirectory;
   sweep = lib.getExe (pkgs.callPackage ../packages/storage-sweep.nix { });
   # launchd does not expand $HOME, so the paths are absolute.
-  agent = name: args: extra: {
+  agent = name: args: {
     enable = true;
-    config = extra // {
+    config = {
       ProgramArguments = [ sweep name ] ++ args;
       StartCalendarInterval = [{ Hour = 4; Minute = 0; }];
       ProcessType = "Background";
@@ -59,7 +53,6 @@ let
     };
   };
   alarm = lib.getExe (pkgs.callPackage ../packages/disk-free-alarm.nix { });
-  dest = config.storageSweeps.artifactsArchive.dest;
 in
 {
   options.storageSweeps.diskFreeAlarm.limitGiB = lib.mkOption {
@@ -72,22 +65,9 @@ in
     '';
   };
 
-  options.storageSweeps.artifactsArchive.dest = lib.mkOption {
-    type = lib.types.nullOr (lib.types.strMatching "/.+");
-    default = null;
-    description = ''
-      The folder on an external volume that artifacts-archive copies old
-      artifact task folders into (absolute path). No default: without it the
-      artifacts-archive agent is not installed. The host sets it.
-    '';
-  };
-
   config = {
-    launchd.agents.trash-expire = agent "trash-expire" [ "--delete" "--days" "7" ] { };
-    launchd.agents.tmp-sweep = agent "tmp-sweep" [ "--delete" "--days" "1" ] { };
-    launchd.agents.scratch-sweep = agent "scratch-sweep" [ "--delete" "--days" "7" ] { };
-    launchd.agents.artifacts-archive = lib.mkIf (dest != null)
-      (agent "artifacts-archive" [ "--move" "--days" "14" "--dest" dest ] { StartOnMount = true; });
+    launchd.agents.tmp-sweep = agent "tmp-sweep" [ "--delete" "--days" "1" ];
+    launchd.agents.scratch-sweep = agent "scratch-sweep" [ "--delete" "--days" "7" ];
     # No StandardOutPath: the job writes only its own log and state file.
     launchd.agents.disk-free-alarm = {
       enable = true;
