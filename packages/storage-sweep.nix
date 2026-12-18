@@ -4,7 +4,10 @@
 #   trash-expire     removes ~/.Trash items that entered the Trash > N days ago
 #   artifacts-sweep  task folders and .backup entries of ~/.pi/artifacts
 #   tmp-sweep        old, allowlisted, unheld leftovers in the user temp folder and /private/tmp
-# Each lists only, unless given --delete.
+#   scratch-sweep    old, unheld session work folders in ~/.pi/scratch (2026-12-18)
+#   artifacts-archive  old artifact task folders, copied to an external volume and
+#                    replaced by their *.md files and a MOVED.txt (2026-12-18)
+# Each lists only, unless given --delete (artifacts-archive: --move).
 # Pinned: the wrapper copies the sweep and lib/sweep.sh into a private folder,
 # checks each copy's sha256 against storage-sweep-hashes.nix and runs the copy
 # only when both match (exit 3 otherwise). So a later commit in ~/.pi/agent
@@ -18,7 +21,7 @@
 # mismatch, a failed log write) also posts a macOS notification through
 # osascript (Notification Center, part of macOS; no new service), with the
 # last error line and the log path.
-# Usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep> [args...]
+# Usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep|scratch-sweep|artifacts-archive> [args...]
 { writeShellApplication, callPackage, coreutils, storageSweepHashes ? import ./storage-sweep-hashes.nix, notifier ? "/usr/bin/osascript" }:
 
 let
@@ -32,8 +35,10 @@ writeShellApplication {
       trash-expire) want=${storageSweepHashes."trash-expire"} ;;
       artifacts-sweep) want=${storageSweepHashes."artifacts-sweep"} ;;
       tmp-sweep) want=${storageSweepHashes."tmp-sweep"} ;;
+      scratch-sweep) want=${storageSweepHashes."scratch-sweep"} ;;
+      artifacts-archive) want=${storageSweepHashes."artifacts-archive"} ;;
       *)
-        echo "usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep> [args...]" >&2
+        echo "usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep|scratch-sweep|artifacts-archive> [args...]" >&2
         exit 64
         ;;
     esac
