@@ -26,8 +26,9 @@
     darwinModules.common = ./modules/common.nix;
     # A function: { extraImports ? [ ] } -> home-manager module for the primary user.
     lib.homeModule = import ./modules/home.nix;
-    # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (trash-expire
-    # and tmp-sweep with --delete, artifacts-sweep list only) and the low-space
+    # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (trash-expire,
+    # tmp-sweep and scratch-sweep with --delete, artifacts-archive with --move
+    # when the host sets storageSweeps.artifactsArchive.dest) and the low-space
     # warning disk-free-alarm. A host adds it to
     # the extraImports of lib.homeModule.
     homeModules.storageSweeps = ./modules/storage-sweeps.nix;
@@ -142,6 +143,7 @@
             notifier = "${fakeNotifier}";
             storageSweepHashes = {
               "trash-expire" = "unused"; "tmp-sweep" = "unused";
+              "scratch-sweep" = "unused"; "artifacts-archive" = "unused";
               "artifacts-sweep" = builtins.hashString "sha256" sweepText;
               "lib/sweep.sh" = builtins.hashString "sha256" lib;
             };
@@ -169,6 +171,90 @@
           grep -q 'artifacts-sweep exited 2: artifacts-sweep: keep list: line names no existing path under /x: w/t-gl\*' notices
           touch $out
         '';
+      # The two jobs of 2026-12-18 go through the same pin: scratch-sweep and
+      # artifacts-archive each run (with their arguments, under a cleared
+      # environment) only when their copy and lib/sweep.sh match; a changed
+      # copy is not run (exit 3) and posts a notice; a non-zero exit of the job
+      # posts its last error line.
+      storage-sweep-new-jobs =
+        let
+          jobText = name: "#!/bin/bash\nprintf '%s|' \"$@\" > \"$HOME/ran-" + name + "\"\nenv > \"$HOME/env-" + name + "\"\necho '" + name + ": cannot read /Volumes/X: Operation not permitted' >&2\nexit 2\n";
+          libText = "# shellcheck shell=bash\n";
+          fakeNotifier = pkgs.writeShellScript "fake-notifier" ''printf '%s\n' "$@" >> "$NOTIFY_LOG"'';
+          wrap = pkgs.callPackage ./packages/storage-sweep.nix {
+            notifier = "${fakeNotifier}";
+            storageSweepHashes = {
+              "trash-expire" = "unused"; "tmp-sweep" = "unused"; "artifacts-sweep" = "unused";
+              "scratch-sweep" = builtins.hashString "sha256" (jobText "scratch-sweep");
+              "artifacts-archive" = builtins.hashString "sha256" (jobText "artifacts-archive");
+              "lib/sweep.sh" = builtins.hashString "sha256" libText;
+            };
+          };
+          scratchFile = pkgs.writeText "fake-scratch" (jobText "scratch-sweep");
+          archiveFile = pkgs.writeText "fake-archive" (jobText "artifacts-archive");
+          libFile = pkgs.writeText "fake-lib" libText;
+        in
+        pkgs.runCommand "storage-sweep-new-jobs" { } ''
+          export HOME=$PWD/home TMPDIR=$PWD NOTIFY_LOG=$PWD/notices SWEEP_TEST=1
+          mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
+          touch notices
+          cp ${scratchFile} $HOME/.pi/agent/bin/scratch-sweep
+          cp ${archiveFile} $HOME/.pi/agent/bin/artifacts-archive
+          cp ${libFile} $HOME/.pi/agent/bin/lib/sweep.sh
+          rc=0
+          ${wrap}/bin/storage-sweep scratch-sweep --delete --days 7 > out 2>&1 || rc=$?
+          cat out
+          [ "$rc" = 2 ]
+          [ "$(cat $HOME/ran-scratch-sweep)" = "--delete|--days|7|" ]
+          ! grep -q SWEEP_TEST $HOME/env-scratch-sweep
+          grep -q 'scratch-sweep exited 2: scratch-sweep: cannot read /Volumes/X: Operation not permitted' notices
+          rc=0
+          ${wrap}/bin/storage-sweep artifacts-archive --move --days 14 --dest "/Volumes/A B/pi-artifacts" > out 2>&1 || rc=$?
+          [ "$rc" = 2 ]
+          [ "$(cat $HOME/ran-artifacts-archive)" = "--move|--days|14|--dest|/Volumes/A B/pi-artifacts|" ]
+          # A changed copy is not run.
+          rm $HOME/ran-artifacts-archive
+          chmod u+w $HOME/.pi/agent/bin/artifacts-archive
+          echo '# changed' >> $HOME/.pi/agent/bin/artifacts-archive
+          rc=0
+          ${wrap}/bin/storage-sweep artifacts-archive --move > out 2>&1 || rc=$?
+          cat out
+          [ "$rc" = 3 ]
+          grep -q 'not run' out
+          [ ! -e $HOME/ran-artifacts-archive ]
+          grep -q 'artifacts-archive exited 3: not run' notices
+          touch $out
+        '';
+      # The module: with the destination set, the launchd agents and their
+      # arguments; without it, no artifacts-archive agent and no artifacts-sweep agent.
+      storage-sweeps-module =
+        let
+          evalWith = extra: (pkgs.lib.evalModules {
+            modules = [
+              ./modules/storage-sweeps.nix
+              extra
+              {
+                options.home.homeDirectory = pkgs.lib.mkOption { type = pkgs.lib.types.str; };
+                options.launchd.agents = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; };
+                config.home.homeDirectory = "/Users/u";
+                config._module.args.pkgs = pkgs;
+              }
+            ];
+          }).config.launchd.agents;
+          withDest = evalWith { storageSweeps.artifactsArchive.dest = "/Volumes/A B/pi-artifacts"; };
+          without = evalWith { };
+          args = a: builtins.tail (builtins.tail a.config.ProgramArguments) ;
+          ok =
+            args withDest.scratch-sweep == [ "--delete" "--days" "7" ]
+            && withDest.scratch-sweep.config.StartCalendarInterval == [{ Hour = 4; Minute = 0; }]
+            && args withDest.artifacts-archive == [ "--move" "--days" "14" "--dest" "/Volumes/A B/pi-artifacts" ]
+            && withDest.artifacts-archive.config.StartOnMount
+            && withDest.artifacts-archive.config.StartCalendarInterval == [{ Hour = 4; Minute = 0; }]
+            && !(without ? artifacts-archive)
+            && !(withDest ? artifacts-sweep)
+            && args withDest.tmp-sweep == [ "--delete" "--days" "1" ];
+        in
+        assert ok; pkgs.runCommand "storage-sweeps-module" { } "touch $out";
       # writeShellApplication runs shellcheck on the script.
       disk-free-alarm = self.packages.${system}.disk-free-alarm;
       # disk-free-alarm with a fake df, notifier and clock (build arguments; the
