@@ -27,7 +27,8 @@
     # A function: { extraImports ? [ ] } -> home-manager module for the primary user.
     lib.homeModule = import ./modules/home.nix;
     # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (trash-expire
-    # with --delete, artifacts-sweep and tmp-sweep list only). A host adds it to
+    # and tmp-sweep with --delete, artifacts-sweep list only) and the low-space
+    # warning disk-free-alarm. A host adds it to
     # the extraImports of lib.homeModule.
     homeModules.storageSweeps = ./modules/storage-sweeps.nix;
 
@@ -56,6 +57,8 @@
       worktrees-sweep = pkgs.callPackage ./packages/worktrees-sweep.nix { };
       # Run by the launchd agents of homeModules.storageSweeps (modules/storage-sweeps.nix).
       storage-sweep = pkgs.callPackage ./packages/storage-sweep.nix { };
+      # Run by the disk-free-alarm launchd agent of homeModules.storageSweeps.
+      disk-free-alarm = pkgs.callPackage ./packages/disk-free-alarm.nix { };
       # The TLA+ engine; installed, with everystate-java as JAVA, in a host module (private host repository).
       everystate = pkgs.callPackage ./packages/everystate.nix { };
       # Report-only landmines lint for agent commits; installed in a host module (private host repository).
@@ -164,6 +167,91 @@
           [ "$rc" = 2 ]
           [ -e $HOME/ran ]
           grep -q 'artifacts-sweep exited 2: artifacts-sweep: keep list: line names no existing path under /x: w/t-gl\*' notices
+          touch $out
+        '';
+      # writeShellApplication runs shellcheck on the script.
+      disk-free-alarm = self.packages.${system}.disk-free-alarm;
+      # disk-free-alarm with a fake df, notifier and clock (build arguments; the
+      # real job takes none of them from the environment), limit 50 GiB:
+      # above, no notice; falling under, one; again within the hour, none;
+      # after an hour, one more; back above, a log line and an empty state;
+      # df printing nothing readable or failing, a notice.
+      disk-free-alarm-run =
+        let
+          fakeDf = pkgs.writeShellScript "fake-df" ''
+            [ "$1 $2" = "-kP /System/Volumes/Data" ] || { echo "fake-df: args $*" >&2; exit 9; }
+            cat "$DF_OUT"
+            exit "$(cat "$DF_RC")"
+          '';
+          fakeNotifier = pkgs.writeShellScript "fake-notifier" ''printf '%s\n' "$@" >> "$NOTIFY_LOG"'';
+          fakeClock = pkgs.writeShellScript "fake-clock" ''cat "$NOW_FILE"'';
+          alarm = pkgs.callPackage ./packages/disk-free-alarm.nix {
+            df = "${fakeDf}";
+            notifier = "${fakeNotifier}";
+            clock = "${fakeClock}";
+          };
+        in
+        pkgs.runCommand "disk-free-alarm-run" { } ''
+          export HOME=$PWD/home NOTIFY_LOG=$PWD/notices DF_OUT=$PWD/df.out DF_RC=$PWD/df.rc NOW_FILE=$PWD/now
+          mkdir -p $HOME
+          touch notices
+          dir=$HOME/.pi/artifacts/storage
+          gib=1048576
+          df_avail() {
+            printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5 971350180 900000000 %s 95%% /System/Volumes/Data\n' "$1" > df.out
+            echo 0 > df.rc
+          }
+          run() { echo "$1" > now; rc=0; ${alarm}/bin/disk-free-alarm 50 || rc=$?; }
+          count() { grep -c "$1" notices || true; }
+          # Above the limit: no notice, no write.
+          df_avail $((60 * gib)); run 1000000
+          [ "$rc" = 0 ]; [ ! -s notices ]; [ ! -e $dir ]
+          # Exactly at the limit counts as above.
+          df_avail $((50 * gib)); run 1000100
+          [ ! -s notices ]
+          # Falling under: one notice naming the GB and where to look.
+          df_avail $((20 * gib)); run 1000600
+          [ "$rc" = 0 ]
+          [ "$(count 'Only 20.0 GB free on /System/Volumes/Data (limit 50 GB). Look in ~/.pi/artifacts/storage/')" = 1 ]
+          [ "$(count 'display notification')" = 1 ]
+          grep -q 'below_since=1000600' $dir/disk-free-alarm.state
+          [ "$(wc -l < $dir/disk-free-alarm.log)" = 1 ]
+          # Within the hour: none.
+          df_avail $((19 * gib)); run 1004199
+          [ "$(count 'GB free')" = 1 ]
+          # After an hour: one more.
+          run 1004200
+          [ "$(count 'GB free')" = 2 ]
+          [ "$(count 'Only 19.0 GB free')" = 1 ]
+          [ "$(wc -l < $dir/disk-free-alarm.log)" = 2 ]
+          # Back above: a log line, the state cleared, no notice.
+          df_avail $((70 * gib)); run 1004800
+          [ "$(count 'GB free')" = 2 ]
+          [ "$(wc -l < $dir/disk-free-alarm.log)" = 3 ]
+          tail -n 1 $dir/disk-free-alarm.log | grep -q '70.0 GB free on /System/Volumes/Data, back above the limit of 50 GB'
+          [ ! -s $dir/disk-free-alarm.state ]
+          # Falling under again warns at once.
+          df_avail $((10 * gib)); run 1005400
+          [ "$(count 'GB free')" = 3 ]
+          df_avail $((70 * gib)); run 1006000
+          # Unreadable df output: a notice.
+          printf 'garbage\n' > df.out; echo 0 > df.rc; run 1006600
+          [ "$rc" = 2 ]
+          [ "$(count 'Could not read the free space of /System/Volumes/Data')" = 1 ]
+          # df failing: a notice too, after the hour (within it, none).
+          printf 'df: /System/Volumes/Data: No such file or directory\n' > df.out; echo 1 > df.rc
+          run 1006700
+          [ "$(count 'Could not read')" = 1 ]
+          run 1010200
+          [ "$(count 'Could not read')" = 2 ]
+          grep -q 'df exited 1: df: /System/Volumes/Data: No such file or directory' notices
+          # A non-numeric available column is unreadable, not zero.
+          df_avail 12x; run 1013800
+          [ "$(count 'Could not read')" = 3 ]
+          # No other file was written.
+          [ "$(ls -A $HOME)" = .pi ]
+          [ "$(ls -A $dir | tr '\n' ' ')" = "disk-free-alarm.log disk-free-alarm.state " ]
+          cat notices $dir/disk-free-alarm.log
           touch $out
         '';
       # everystate-java, spawned as statechart spawns $JAVA (one executable,
