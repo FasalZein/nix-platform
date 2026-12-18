@@ -226,27 +226,35 @@
           touch $out
         '';
       # The module: launchd runs tmp-sweep, scratch-sweep and disk-free-alarm;
-      # trash-expire and artifacts-archive run from pi (owner 2026-12-18), and
-      # artifacts-sweep has no agent.
+      # trash-expire and artifacts-archive run from pi (owner 2026-12-18)
+      # through the same wrapper, linked at ~/.local/state/pi-storage/storage-sweep
+      # and on PATH; artifacts-sweep has no agent.
       storage-sweeps-module =
         let
-          agents = (pkgs.lib.evalModules {
+          cfg = (pkgs.lib.evalModules {
             modules = [
               ./modules/storage-sweeps.nix
               {
                 options.home.homeDirectory = pkgs.lib.mkOption { type = pkgs.lib.types.str; };
+                options.home.packages = pkgs.lib.mkOption { type = pkgs.lib.types.listOf pkgs.lib.types.package; default = [ ]; };
+                options.home.file = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; };
                 options.launchd.agents = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; };
                 config.home.homeDirectory = "/Users/u";
                 config._module.args.pkgs = pkgs;
               }
             ];
-          }).config.launchd.agents;
+          }).config;
+          agents = cfg.launchd.agents;
+          wrapper = (builtins.head cfg.home.packages);
           args = a: builtins.tail (builtins.tail a.config.ProgramArguments);
           ok =
             builtins.attrNames agents == [ "disk-free-alarm" "scratch-sweep" "tmp-sweep" ]
             && args agents.scratch-sweep == [ "--delete" "--days" "7" ]
             && agents.scratch-sweep.config.StartCalendarInterval == [{ Hour = 4; Minute = 0; }]
-            && args agents.tmp-sweep == [ "--delete" "--days" "1" ];
+            && args agents.tmp-sweep == [ "--delete" "--days" "1" ]
+            # pi's daily runner: the same pinned wrapper at a fixed path and on PATH.
+            && cfg.home.file.".local/state/pi-storage/storage-sweep".source == builtins.head agents.tmp-sweep.config.ProgramArguments
+            && "${wrapper}/bin/storage-sweep" == builtins.head agents.tmp-sweep.config.ProgramArguments;
         in
         assert ok; pkgs.runCommand "storage-sweeps-module" { } "touch $out";
       # writeShellApplication runs shellcheck on the script.

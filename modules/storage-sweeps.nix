@@ -9,7 +9,13 @@
 #     SSD; the owner chose "Run them from pi, once a day": a pi session start
 #     runs trash-expire --delete --days 7 and artifacts-archive --move
 #     --days 14 at most once a day in the background, from the terminal that
-#     already has the access (the runner lives in ~/.pi/agent).
+#     already has the access (the runner lives in ~/.pi/agent). The runner
+#     calls the same pinned wrapper as the launchd jobs, by a fixed path:
+#       ~/.local/state/pi-storage/storage-sweep trash-expire --delete --days 7
+#       ~/.local/state/pi-storage/storage-sweep artifacts-archive --move --days 14 --dest <dir>
+#     (a home.file link to the wrapper; it is also on PATH through
+#     home.packages). The wrapper checks the pins and runs the copy under
+#     env -i HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin.
 #   tmp-sweep --delete --days 1: approved 2026-12-18 ("On now, leftovers
 #     older than 1 day"). It deletes allowlisted, unheld leftovers of tests
 #     and agents in the user temp folder and /private/tmp older than 1 day.
@@ -35,7 +41,8 @@
 
 let
   home = config.home.homeDirectory;
-  sweep = lib.getExe (pkgs.callPackage ../packages/storage-sweep.nix { });
+  sweepPkg = pkgs.callPackage ../packages/storage-sweep.nix { };
+  sweep = lib.getExe sweepPkg;
   # launchd does not expand $HOME, so the paths are absolute.
   agent = name: args: {
     enable = true;
@@ -66,6 +73,9 @@ in
   };
 
   config = {
+    # The pinned wrapper for pi's daily runner (trash-expire, artifacts-archive).
+    home.packages = [ sweepPkg ];
+    home.file.".local/state/pi-storage/storage-sweep".source = sweep;
     launchd.agents.tmp-sweep = agent "tmp-sweep" [ "--delete" "--days" "1" ];
     launchd.agents.scratch-sweep = agent "scratch-sweep" [ "--delete" "--days" "7" ];
     # No StandardOutPath: the job writes only its own log and state file.
