@@ -1,6 +1,5 @@
 # nix-darwin settings every host shares (flake output darwinModules.common):
-# Lix and the Nix store upkeep, the agent tools (wt-clonefile, everystate,
-# ts-gate, Pele), the global shell variables they read, WT_ROOT, the direnv
+# Lix and the Nix store upkeep, the agent tools (wt-clonefile, ts-gate, Pele), the global shell variables they read, WT_ROOT, the direnv
 # hook and the PATH order. It names no user, host or address: the host module
 # that imports it sets system.primaryUser and users.users.<primaryUser>.home,
 # and every user path here comes from them. Host configurations live in a
@@ -21,9 +20,13 @@ let
   wtRoot = "${home}/Worktrees";
   wtClonefile = pkgs.callPackage ../packages/wt-clonefile.nix { };
 
-  # The one TLA+ engine of this Mac, and the TLC engine of pstack's statechart
-  # skill through its Java stand-in everystate-java (issue #29).
-  everystate = pkgs.callPackage ../packages/everystate.nix { };
+  # The Java stand-in of formal-verification-suite (edxeth), run live from its
+  # clone, as the suite runs it (owner decision 2026-12-19, which replaces the
+  # Nix everystate 0.4.3 engine of 2026-11-30). It picks the everystate that a
+  # project's package.json pins, else ~/.local/share/everystate/everystate, and
+  # answers --which FOLDER for implicit-to-explicit. Not a Nix copy: the skills
+  # run from the same clone, so the launcher cannot drift from them.
+  everystateJava = "${home}/Dev/formal-verification-suite/bin/everystate-java";
 
   # Pele 1.9.0, unpacked, for the chart page of pstack's statechart skill.
   pele = pkgs.callPackage ../packages/pele.nix { };
@@ -73,8 +76,6 @@ in
   environment.systemPackages = lib.mkAfter [
     # `wt-clonefile SRC DST`: whole-directory clonefile(2), for `wt new`.
     wtClonefile
-    # everystate and its Java stand-in everystate-java (issue #29).
-    everystate
     # ts-gate: landmines lint that the agent harness runs on each commit (report only).
     (pkgs.callPackage ../packages/ts-gate { })
   ];
@@ -114,10 +115,10 @@ in
     # reach shells: home-manager writes hm-session-vars.sh, but its zsh
     # integration is off and no zsh startup file sources it (checked 2026-11-10).
     WT_ROOT = wtRoot;
-    # TLC engine for pstack's statechart skill (issue #29). statechart uses
-    # TLA2TOOLS as the classpath and spawns JAVA without a shell; with
-    # TLA2TOOLS set it never calls npx. everystate-java ignores the jar and
-    # the other JVM flags, so the path need not exist; it must end in .jar.
+    # TLC engine for the statechart skill of formal-verification-suite: it
+    # spawns JAVA without a shell and stops with exit 2 unless both JAVA and
+    # TLA2TOOLS are set. everystate-java ignores the jar and the other JVM
+    # flags, so the path need not exist.
     # Agents test that both are set in their shell (verification-briefs.md),
     # so they are global, as WT_ROOT is, and not only in a statechart wrapper.
     # JAVA is a generic name. Checked 2026-11-10: no script in the Nix
@@ -126,7 +127,7 @@ in
     # No JDK is on PATH (/usr/bin/java finds no runtime; Homebrew openjdk is
     # keg-only). Java launchers and Gradle/Maven read JAVA_HOME or JAVACMD,
     # which stay unset. Revisit if a tool that reads $JAVA is installed.
-    JAVA = lib.getExe' everystate "everystate-java";
+    JAVA = everystateJava;
     TLA2TOOLS = "/nonexistent/tla2tools.jar";
     # Pele for the chart page of pstack's statechart skill: the folder of the
     # unpacked npm package (dist/pele.js, package.json). With it set the skill
