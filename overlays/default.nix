@@ -4,24 +4,25 @@
 # Worker caps (VITEST_MAX_WORKERS, CARGO_BUILD_JOBS) are not here: modules/darwin.nix sets them in environment.variables.
 # Expected versions: ../expected-versions.nix (checked by `nix flake check`).
 final: prev: {
-  # Repos pin bun@1.4.4 (security fix over 1.4.0); the locked nixpkgs ships 1.4.2. Same derivation, other release zips.
+  # Bun 1.5.0 for every project on the host (owner, 2026-12-18); the locked nixpkgs ships 1.4.4. Same derivation, other release zips.
+  # Hashes: SHASUMS256.txt of the release, clearsigned by Robobun <robobun@oven.sh> (key F3DCC08A8572C0749B3E18888EAB4D40A7B22B59).
   bun = prev.bun.overrideAttrs (old: {
-    version = "1.4.4";
+    version = "1.5.0";
     # src follows passthru.sources below, so the version and src do change together.
     __intentionallyOverridingVersion = true;
     passthru = old.passthru // {
       sources = {
         aarch64-darwin = final.fetchurl {
-          url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-aarch64.zip";
-          hash = "sha256-wkDX8My5DCY6hJ/NsJt+5iYw2SE0jtaq/ahrnVd7xRA=";
+          url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-darwin-aarch64.zip";
+          hash = "sha256-8ZTCyXwYzzseVbW+hrzG8x2PthThltomaYbfRAJ+bmc=";
         };
         aarch64-linux = final.fetchurl {
-          url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64.zip";
-          hash = "sha256-uqa7NvUdblhWHgK76oJQOKnfRU9nPW13bou/hvjHhQ4=";
+          url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-aarch64.zip";
+          hash = "sha256-JPAjC8twdHz0iSAZeiK6TgV9Z2NjgaOnZLanf3Bi8Vk=";
         };
         x86_64-linux = final.fetchurl {
-          url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64-baseline.zip";
-          hash = "sha256-4ERutVmVdy65iUvrrppr42jZhai5Jx7hJEhvmUbu3XY=";
+          url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64-baseline.zip";
+          hash = "sha256-leV+7L4V1FcLA1O60Onu4zZWyKTlM67oZ3ga2+LacB0=";
         };
       };
     };
