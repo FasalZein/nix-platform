@@ -60,8 +60,6 @@
       storage-sweep = pkgs.callPackage ./packages/storage-sweep.nix { };
       # Run by the disk-free-alarm launchd agent of homeModules.storageSweeps.
       disk-free-alarm = pkgs.callPackage ./packages/disk-free-alarm.nix { };
-      # The TLA+ engine; installed, with everystate-java as JAVA, in a host module (private host repository).
-      everystate = pkgs.callPackage ./packages/everystate.nix { };
       # Report-only landmines lint for agent commits; installed in a host module (private host repository).
       ts-gate = pkgs.callPackage ./packages/ts-gate { };
       # ghui 0.9.1 over nixpkgs' older ghui; installed by home.packages in modules/home.nix.
@@ -70,7 +68,7 @@
       git-twig = pkgs.callPackage ./packages/git-twig.nix { };
       # devenv for direnv's `use devenv`, quiet when the load works; named in modules/home.nix.
       devenv-direnv = pkgs.callPackage ./packages/devenv-direnv.nix { };
-      # Lean 4.36.0, the one version the statechart skill accepts; installed by home.packages in modules/home.nix.
+      # Lean 4.37.1, the one version formal-verification-suite v0.3.0 accepts; installed by home.packages in modules/home.nix.
       lean = pkgs.callPackage ./packages/lean.nix { };
       # Pele 1.9.0 for the statechart skill's chart page; its folder is STATECHART_PELE in a host module (private host repository).
       pele = pkgs.callPackage ./packages/pele.nix { };
@@ -342,61 +340,6 @@
           cat notices $dir/disk-free-alarm.log
           touch $out
         '';
-      # everystate-java, spawned as statechart spawns $JAVA (one executable,
-      # no shell, -cp <jar> tlc2.TLC -tool ...; the jar path need not exist),
-      # finds the violated invariant and prints TLC's trace in -tool form, the
-      # form statechart's frontends (messages.ts, verdict.ts, trace.ts) read.
-      # Expected lines from a run of everystate 0.4.3 on this spec.
-      everystate = pkgs.runCommand "everystate-check" { } ''
-        printf '%s\n' '---- MODULE Pick ----' 'VARIABLE x' 'Init == x = 0' \
-          "Set(v) == x = 0 /\\ x' = v" 'Next == \E v \in {1, 2} : Set(v)' \
-          'Zero == x = 0' '====' > Pick.tla
-        printf '%s\n' 'INIT Init' 'NEXT Next' 'INVARIANT Zero' > Pick.cfg
-        rc=0
-        ${self.packages.${system}.everystate}/bin/everystate-java -cp /nonexistent/tla2tools.jar \
-          tlc2.TLC -tool -workers 1 -fp 0 -config Pick.cfg Pick.tla > out 2>&1 || rc=$?
-        cat out
-        # Exit 12 is TLC's "invariant violated"; statechart maps 11-13 to a
-        # broken rule. It also shows that the name everystate-java selected the
-        # Java stand-in: the plain everystate CLI rejects these Java arguments.
-        [ "$rc" = 12 ]
-        # The pinned engine ran, not another TLC.
-        grep -qx 'TLC2 Version 2.19 of 08 August 2024 (everystate 0.4.3)' out
-        # Message 2110 at level 1 with the line verdict.ts matches to name the broken invariant.
-        grep -qx '@!@!@STARTMSG 2110:1 @!@!@' out
-        grep -qx 'Invariant Zero is violated.' out
-        # Two 2217 (TLC_STATE_PRINT2, level 4) trace states; trace.ts reads the
-        # action from "<n>: <Action" and the state from the lines after it.
-        [ "$(grep -cx '@!@!@STARTMSG 2217:4 @!@!@' out)" = 2 ]
-        grep -qx '1: <Initial predicate>' out
-        # TLC 1.7.4 form, which pstack's corpus matches: no (1) after the action.
-        grep -qx '2: <Set line 4, col 11 to line 4, col 25 of module Pick>' out
-        grep -qx 'x = 1' out
-        touch $out
-      '';
-      # A state-dependent set filter over a product: TLC, tla-ts 0.0.10 and
-      # everystate 0.4.3 find Inv violated, everystate 0.4.1 wrongly passes
-      # ("No error has been found", exit 0; fixed upstream in 0.4.2, issue
-      # #18). Proof: ~/.pi/artifacts/reviewer/everystate-swap-proof/T.tla.
-      # Run as statechart runs $JAVA.
-      everystate-filter = pkgs.runCommand "everystate-filter-check" { } ''
-        printf '%s\n' '---- MODULE T ----' 'EXTENDS FiniteSets, Naturals' \
-          'Keys == {"p", "q"} \X {"x", "y"}' 'VARIABLE on' \
-          'Init == on = [k \in Keys |-> FALSE]' \
-          "Next == \E k \in Keys : on' = [on EXCEPT ![k] = TRUE]" \
-          'Open == {k \in Keys : on[k]}' \
-          'Inv == Cardinality({k \in Open : k[1] = "p"}) <= 1' '====' > T.tla
-        printf '%s\n' 'INIT Init' 'NEXT Next' 'INVARIANT Inv' 'CHECK_DEADLOCK FALSE' > T.cfg
-        rc=0
-        ${self.packages.${system}.everystate}/bin/everystate-java -cp /nonexistent/tla2tools.jar \
-          tlc2.TLC -tool -workers 1 -fp 0 -config T.cfg T.tla > out 2>&1 || rc=$?
-        cat out
-        # Exit 12: TLC's "invariant violated", not 0 (the wrong pass).
-        [ "$rc" = 12 ]
-        # The broken invariant is named in the line verdict.ts reads.
-        grep -qx 'Invariant Inv is violated.' out
-        touch $out
-      '';
       # A test file with a vi.mock of its unit, a fixed sleep and a retry gives
       # the three landmines rule names and exit 1; built-in Oxlint rules stay off.
       ts-gate = pkgs.runCommand "ts-gate-check" { } ''
@@ -477,7 +420,7 @@
         expect "other caller: screen" "$(cat err)" "$(printf '%s\n' '• Evaluating shell' '  evaluating file /nix/store/x/default.nix')"
         [ $fail = 0 ] && touch $out
       '';
-      # The pinned Lean reports 4.36.0, accepts a proof that holds, refuses a
+      # The pinned Lean reports 4.37.1, accepts a proof that holds, refuses a
       # claim that is false, and builds a program that runs (the lean-check
       # skill runs a Lean model as a program). Only lean and lake are in bin,
       # so the toolchain's own clang never comes before the system's on PATH.
@@ -488,8 +431,8 @@
         expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2], want [$3]"; fail=1; fi; }
         expect "names on PATH" "$(ls ${self.packages.${system}.lean}/bin | tr '\n' ' ')" "lake lean "
         lean --version | tee version
-        expect "version" "$(grep -c 'version 4.36.0,' version)" 1
-        expect "lake version" "$(lake --version | grep -c 'Lean version 4.36.0')" 1
+        expect "version" "$(grep -c 'version 4.37.1,' version)" 1
+        expect "lake version" "$(lake --version | grep -c 'Lean version 4.37.1')" 1
         cd $TMPDIR
         printf '%s\n' 'theorem holds (n : Nat) : n + 0 = n := by simp' > Holds.lean
         rc=0; lean Holds.lean > holds.log 2>&1 || rc=$?
