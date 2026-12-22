@@ -6,7 +6,7 @@
 set -eu
 src=${1:-$HOME/.pi/agent/bin}
 here=$(cd "$(dirname "$0")" && pwd)
-for f in trash-expire tmp-sweep artifacts-sweep scratch-sweep artifacts-archive lib/sweep.sh; do
+for f in trash-expire tmp-sweep artifacts-sweep scratch-sweep artifacts-archive lib/sweep.sh lib/lsof-names.sh; do
   cp "$src/$f" "$here/$f"
 done
 git -C "$here" --no-pager diff --stat -- .
