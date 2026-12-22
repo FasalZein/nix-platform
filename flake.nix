@@ -26,7 +26,7 @@
     darwinModules.common = ./modules/common.nix;
     # A function: { extraImports ? [ ] } -> home-manager module for the primary user.
     lib.homeModule = import ./modules/home.nix;
-    # Opt-in: launchd agents for the storage sweeps of ~/.pi/agent/bin (tmp-sweep
+    # Opt-in: launchd agents for the storage sweeps of packages/storage-sweeps (tmp-sweep
     # and scratch-sweep with --delete; trash-expire and artifacts-archive run
     # from pi since 2026-12-18) and the low-space
     # warning disk-free-alarm. A host adds it to
@@ -109,118 +109,69 @@
       worktrees-sweep = self.packages.${system}.worktrees-sweep;
       # writeShellApplication runs shellcheck on the script.
       storage-sweep = self.packages.${system}.storage-sweep;
-      # The pin: a sweep whose content differs from storage-sweep-hashes.nix is
-      # not run (exit 3, nothing executed); a name outside the three exits 64.
-      storage-sweep-pin = pkgs.runCommand "storage-sweep-pin" { } ''
-        export HOME=$PWD/home TMPDIR=$PWD
-        mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
-        printf '#!/bin/bash\ntouch %s/ran\n' "$PWD" > $HOME/.pi/agent/bin/trash-expire
-        printf '# shellcheck shell=bash\n' > $HOME/.pi/agent/bin/lib/sweep.sh
-        rc=0
-        ${self.packages.${system}.storage-sweep}/bin/storage-sweep trash-expire --delete > out 2>&1 || rc=$?
-        cat out
-        [ "$rc" = 3 ]
-        grep -q 'not run' out
-        [ ! -e ran ]
-        rc=0
-        ${self.packages.${system}.storage-sweep}/bin/storage-sweep rm > out 2>&1 || rc=$?
-        [ "$rc" = 64 ]
-        touch $out
-      '';
-      # The second pin and the notice: with the sweep's hash right and lib/sweep.sh
-      # changed, nothing runs (exit 3) and a notification is posted; with both
-      # right the sweep runs, and its non-zero exit posts its last error line.
-      storage-sweep-pin-lib =
+      # What runs is the approved copy in packages/storage-sweeps, whatever
+      # ~/.pi/agent/bin holds: a changed or missing live file changes nothing and
+      # stops nothing. Every job runs with its arguments under a cleared
+      # environment; the status file reads "started" during the run and then
+      # the exit code with the last error line; a failure posts a notice; an
+      # unknown name exits 64.
+      storage-sweep-run =
         let
-          sweepText = "#!/bin/bash\ntouch \"$HOME/ran\"\necho 'artifacts-sweep: keep list: line names no existing path under /x: w/t-gl*' >&2\nexit 2\n";
-          libText = "# shellcheck shell=bash\n";
-          sweepFile = pkgs.writeText "fake-sweep" sweepText;
-          libFile = pkgs.writeText "fake-lib" libText;
           fakeNotifier = pkgs.writeShellScript "fake-notifier" ''printf '%s\n' "$@" >> "$NOTIFY_LOG"'';
-          wrap = lib: (pkgs.callPackage ./packages/storage-sweep.nix {
-            notifier = "${fakeNotifier}";
-            storageSweepHashes = {
-              "trash-expire" = "unused"; "tmp-sweep" = "unused";
-              "scratch-sweep" = "unused"; "artifacts-archive" = "unused";
-              "artifacts-sweep" = builtins.hashString "sha256" sweepText;
-              "lib/sweep.sh" = builtins.hashString "sha256" lib;
-            };
-          });
-          libWrong = wrap "# another lib\n";
-          libRight = wrap libText;
+          job = pkgs.writeText "fake-sweep" ''
+            #!/bin/bash
+            . "$(dirname "$0")/lib/sweep.sh"
+            name=$(basename "$0")
+            printf '%s|' "$@" > "$HOME/ran-$name"
+            env > "$HOME/env-$name"
+            cp "$HOME/status" "$HOME/during-$name" 2>/dev/null
+            [ "$name" = tmp-sweep ] && exit 0
+            echo "$name: cannot read /Volumes/X: Operation not permitted" >&2
+            exit 2
+          '';
+          jobs = "trash-expire artifacts-sweep tmp-sweep scratch-sweep artifacts-archive guard-saves-expire";
+          fakes = pkgs.runCommand "fake-sweeps" { } ''
+            mkdir -p $out/lib
+            for j in ${jobs}; do cp ${job} $out/$j; done
+            echo 'FROM_STORE=1' > $out/lib/sweep.sh
+          '';
+          wrap = pkgs.callPackage ./packages/storage-sweep.nix { notifier = "${fakeNotifier}"; sweeps = fakes; };
         in
-        pkgs.runCommand "storage-sweep-pin-lib" { } ''
-          export HOME=$PWD/home TMPDIR=$PWD NOTIFY_LOG=$PWD/notices
-          mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
-          cp ${sweepFile} $HOME/.pi/agent/bin/artifacts-sweep
-          cp ${libFile} $HOME/.pi/agent/bin/lib/sweep.sh
-          rc=0
-          ${libWrong}/bin/storage-sweep artifacts-sweep > out 2>&1 || rc=$?
-          cat out
-          [ "$rc" = 3 ]
-          grep -q 'lib/sweep.sh has sha256 .*not run' out
-          [ ! -e $HOME/ran ]
-          grep -q 'artifacts-sweep exited 3: not run' notices
-          rc=0
-          ${libRight}/bin/storage-sweep artifacts-sweep > out 2>&1 || rc=$?
-          cat out notices
-          [ "$rc" = 2 ]
-          [ -e $HOME/ran ]
-          grep -q 'artifacts-sweep exited 2: artifacts-sweep: keep list: line names no existing path under /x: w/t-gl\*' notices
-          touch $out
-        '';
-      # The two jobs of 2026-12-18 go through the same pin: scratch-sweep and
-      # artifacts-archive each run (with their arguments, under a cleared
-      # environment) only when their copy and lib/sweep.sh match; a changed
-      # copy is not run (exit 3) and posts a notice; a non-zero exit of the job
-      # posts its last error line.
-      storage-sweep-new-jobs =
-        let
-          jobText = name: "#!/bin/bash\nprintf '%s|' \"$@\" > \"$HOME/ran-" + name + "\"\nenv > \"$HOME/env-" + name + "\"\necho '" + name + ": cannot read /Volumes/X: Operation not permitted' >&2\nexit 2\n";
-          libText = "# shellcheck shell=bash\n";
-          fakeNotifier = pkgs.writeShellScript "fake-notifier" ''printf '%s\n' "$@" >> "$NOTIFY_LOG"'';
-          wrap = pkgs.callPackage ./packages/storage-sweep.nix {
-            notifier = "${fakeNotifier}";
-            storageSweepHashes = {
-              "trash-expire" = "unused"; "tmp-sweep" = "unused"; "artifacts-sweep" = "unused";
-              "scratch-sweep" = builtins.hashString "sha256" (jobText "scratch-sweep");
-              "artifacts-archive" = builtins.hashString "sha256" (jobText "artifacts-archive");
-              "lib/sweep.sh" = builtins.hashString "sha256" libText;
-            };
-          };
-          scratchFile = pkgs.writeText "fake-scratch" (jobText "scratch-sweep");
-          archiveFile = pkgs.writeText "fake-archive" (jobText "artifacts-archive");
-          libFile = pkgs.writeText "fake-lib" libText;
-        in
-        pkgs.runCommand "storage-sweep-new-jobs" { } ''
-          export HOME=$PWD/home TMPDIR=$PWD NOTIFY_LOG=$PWD/notices SWEEP_TEST=1
+        pkgs.runCommand "storage-sweep-run" { } ''
+          export HOME=$PWD/home TMPDIR=$PWD NOTIFY_LOG=$PWD/notices SWEEP_TEST=1 STORAGE_SWEEP_STATUS=$PWD/home/status
           mkdir -p $HOME/.pi/agent/bin/lib $HOME/.pi/artifacts/storage
           touch notices
-          cp ${scratchFile} $HOME/.pi/agent/bin/scratch-sweep
-          cp ${archiveFile} $HOME/.pi/agent/bin/artifacts-archive
-          cp ${libFile} $HOME/.pi/agent/bin/lib/sweep.sh
+          day=$(date +%Y-%m-%d)
+          # Edited live files, as on 2026-12-19: they must not run.
+          printf '#!/bin/bash\ntouch "$HOME/live"\n' > $HOME/.pi/agent/bin/tmp-sweep
+          echo 'touch "$HOME/live"' > $HOME/.pi/agent/bin/lib/sweep.sh
+          for j in ${jobs}; do
+            rc=0
+            ${wrap}/bin/storage-sweep $j --move --dest "/Volumes/A B/x" > out 2>&1 || rc=$?
+            cat out
+            [ "$(cat $HOME/ran-$j)" = "--move|--dest|/Volumes/A B/x|" ]
+            [ "$(cat $HOME/during-$j)" = "$day started" ]
+            ! grep -qE 'SWEEP_TEST|STORAGE_SWEEP' $HOME/env-$j
+            if [ $j = tmp-sweep ]; then
+              [ "$rc" = 0 ]; [ "$(cat $HOME/status)" = "$day 0" ]
+              ! grep -q tmp-sweep notices
+            else
+              [ "$rc" = 2 ]; [ "$(cat $HOME/status)" = "$day 2 $j: cannot read /Volumes/X: Operation not permitted" ]
+              grep -q "$j exited 2: $j: cannot read /Volumes/X: Operation not permitted" notices
+            fi
+          done
+          [ ! -e $HOME/live ]
+          # A status file that cannot be written does not stop the job.
+          rm $HOME/ran-tmp-sweep
+          STORAGE_SWEEP_STATUS=$PWD/out/x/status ${wrap}/bin/storage-sweep tmp-sweep
+          [ -e $HOME/ran-tmp-sweep ]
           rc=0
-          ${wrap}/bin/storage-sweep scratch-sweep --delete --days 7 > out 2>&1 || rc=$?
-          cat out
-          [ "$rc" = 2 ]
-          [ "$(cat $HOME/ran-scratch-sweep)" = "--delete|--days|7|" ]
-          ! grep -q SWEEP_TEST $HOME/env-scratch-sweep
-          grep -q 'scratch-sweep exited 2: scratch-sweep: cannot read /Volumes/X: Operation not permitted' notices
-          rc=0
-          ${wrap}/bin/storage-sweep artifacts-archive --move --days 14 --dest "/Volumes/A B/pi-artifacts" > out 2>&1 || rc=$?
-          [ "$rc" = 2 ]
-          [ "$(cat $HOME/ran-artifacts-archive)" = "--move|--days|14|--dest|/Volumes/A B/pi-artifacts|" ]
-          # A changed copy is not run.
-          rm $HOME/ran-artifacts-archive
-          chmod u+w $HOME/.pi/agent/bin/artifacts-archive
-          echo '# changed' >> $HOME/.pi/agent/bin/artifacts-archive
-          rc=0
-          ${wrap}/bin/storage-sweep artifacts-archive --move > out 2>&1 || rc=$?
-          cat out
-          [ "$rc" = 3 ]
-          grep -q 'not run' out
-          [ ! -e $HOME/ran-artifacts-archive ]
-          grep -q 'artifacts-archive exited 3: not run' notices
+          ${wrap}/bin/storage-sweep rm > out 2>&1 || rc=$?
+          [ "$rc" = 64 ]
+          # The shipped package holds the copies of this repository.
+          sweeps=$(grep -o '/nix/store/[^"]*storage-sweeps' ${self.packages.${system}.storage-sweep}/bin/storage-sweep | head -n 1)
+          diff -r ${./packages/storage-sweeps} "$sweeps"
+          for j in ${jobs} lib/sweep.sh; do ${pkgs.bash}/bin/bash -n "$sweeps/$j"; done
           touch $out
         '';
       # The module: launchd runs tmp-sweep, scratch-sweep and disk-free-alarm;
@@ -247,7 +198,9 @@
           args = a: builtins.tail (builtins.tail a.config.ProgramArguments);
           ok =
             builtins.attrNames agents == [ "disk-free-alarm" "scratch-sweep" "tmp-sweep" ]
-            && args agents.scratch-sweep == [ "--delete" "--days" "7" ]
+            && args agents.scratch-sweep == [ "--delete" "--days" "2" ]
+            && builtins.tail agents.disk-free-alarm.config.ProgramArguments == [ "50" "1h" ]
+            && agents.tmp-sweep.config.EnvironmentVariables.STORAGE_SWEEP_STATUS == "/Users/u/.pi/agent/state/storage-daily/tmp-sweep.status"
             && agents.scratch-sweep.config.StartCalendarInterval == [{ Hour = 4; Minute = 0; }]
             && args agents.tmp-sweep == [ "--delete" "--days" "1" ]
             # pi's daily runner: the same pinned wrapper at a fixed path and on PATH.
@@ -275,6 +228,19 @@
             df = "${fakeDf}";
             notifier = "${fakeNotifier}";
             clock = "${fakeClock}";
+          };
+          # kache as seen on 2026-12-22: "  removed <path>" per folder.
+          fakeKache = pkgs.writeShellScript "fake-kache" ''
+            echo "$*" >> "$KACHE_CALLS"
+            [ -e "$KACHE_FAILS" ] && { echo 'Error: store is locked' >&2; exit 1; }
+            printf '  removed cargo/aa/1\n  skipped cargo/bb/2 — in use\n  removed cargo/cc/3\n\nRemoved 2 target directories\n'
+            cp "$DF_OUT.after" "$DF_OUT"
+          '';
+          cleaner = pkgs.callPackage ./packages/disk-free-alarm.nix {
+            df = "${fakeDf}";
+            notifier = "${fakeNotifier}";
+            clock = "${fakeClock}";
+            kacheBin = "${fakeKache}";
           };
         in
         pkgs.runCommand "disk-free-alarm-run" { } ''
@@ -334,10 +300,34 @@
           # A non-numeric available column is unreadable, not zero.
           df_avail 12x; run 1013800
           [ "$(count 'Could not read')" = 3 ]
+          # The shipped job runs the kache of the user's cargo.
+          grep -qF 'kache="$HOME/.cargo/bin/kache"' ${self.packages.${system}.disk-free-alarm}/bin/disk-free-alarm
           # No other file was written.
           [ "$(ls -A $HOME)" = .pi ]
           [ "$(ls -A $dir | tr '\n' ' ')" = "disk-free-alarm.log disk-free-alarm.state " ]
           cat notices $dir/disk-free-alarm.log
+          # With a build age: above the limit the orphans once a day, under it
+          # the stale folders on every run, each logged; a failure once an hour.
+          export HOME=$PWD/home2 KACHE_CALLS=$PWD/calls KACHE_FAILS=$PWD/fails
+          mkdir -p $HOME; touch calls
+          log=$HOME/.pi/artifacts/storage/disk-free-alarm.log
+          crun() { echo "$1" > now; ${cleaner}/bin/disk-free-alarm 50 1h; }
+          df_avail $((60 * gib)); cp df.out df.out.after
+          crun 2000000; crun 2000600
+          [ "$(cat calls)" = 'clean --orphans --yes' ]
+          crun 2086400
+          [ "$(wc -l < calls)" = 2 ]
+          df_avail $((90 * gib)); cp df.out df.out.after
+          df_avail $((20 * gib)); : > calls; crun 2087000
+          [ "$(cat calls)" = 'clean --stale 1h --yes' ]
+          tail -n 1 $log | grep -q 'kache clean --stale 1h: removed 2 Rust build folders; 20.0 GB free before, 90.0 GB after'
+          touch fails; df_avail $((20 * gib)); crun 2087600; crun 2088200
+          [ "$(wc -l < calls)" = 3 ]
+          [ "$(grep -c 'kache clean --stale 1h exited 1: Error: store is locked' $log)" = 1 ]
+          cat $log
+          # Without an age (the runs above) and with a bad one: no clean.
+          rc=0; ${cleaner}/bin/disk-free-alarm 50 soon || rc=$?; [ "$rc" = 64 ]
+          [ "$(wc -l < calls)" = 3 ]
           touch $out
         '';
       # A test file with a vi.mock of its unit, a fixed sleep and a retry gives
@@ -501,7 +491,7 @@
       # StandardOutPath) keeps writing at the new end; a file at or under the
       # limit and a missing file stay untouched.
       # Against fake memory_pressure, sysctl and ps: one line with free %, swap
-      # used and the 10 largest processes by RSS (base name, pid, MiB), in RSS
+      # used, the 1-minute load and the 10 largest processes by RSS (base name, pid, MiB), in RSS
       # order; a log at the limit stays, a log over it moves to <log>.1 and a
       # new log starts; wrong arguments give usage and exit 64.
       memory-sampler = pkgs.runCommand "memory-sampler" { } ''
@@ -511,7 +501,8 @@
           'echo "The system has 51539607552 (3145728 pages with a page size of 16384)."' \
           'echo "System-wide memory free percentage: 42%"' > $TMPDIR/bin/memory_pressure
         printf '%s\n' '#!/bin/sh' \
-          'echo "total = 4096.00M  used = 2615.06M  free = 1480.94M  (encrypted)"' > $TMPDIR/bin/sysctl
+          'case "$2" in vm.loadavg) echo "{ 15.06 12.03 17.02 }";; vm.swapusage)' \
+          'echo "total = 4096.00M  used = 2615.06M  free = 1480.94M  (encrypted)";; esac' > $TMPDIR/bin/sysctl
         {
           echo '#!/bin/sh'
           echo 'cat <<EOF'
@@ -526,7 +517,7 @@
         [ "$(wc -l < $log)" = 1 ]
         line=$(cat $log)
         grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{4} ' $log
-        [ "''${line#* }" = 'free=42% swap_used=2615.06M top_rss=p10[110]=100M,p9[109]=90M,p8[108]=80M,p7[107]=70M,p6[106]=60M,p5[105]=50M,p4[104]=40M,p3[103]=30M,p2[102]=20M,p1[101]=10M' ]
+        [ "''${line#* }" = 'free=42% swap_used=2615.06M load1=15.06 top_rss=p10[110]=100M,p9[109]=90M,p8[108]=80M,p7[107]=70M,p6[106]=60M,p5[105]=50M,p4[104]=40M,p3[103]=30M,p2[102]=20M,p1[101]=10M' ]
         size=$(stat -c %s $log)
         $run $log $size
         [ "$(wc -l < $log)" = 2 ] && [ ! -e $log.1 ]
@@ -723,6 +714,25 @@
       # runs under `deadbolt run`) survive the zsh loader byte for byte ($,
       # backticks, quotes, backslashes, newlines, key pools). The expected
       # bytes come from the fixture values, not from the writer.
+      # The generated /etc/zshenv, in a shell that inherits the environment of
+      # before the 2026-12-19 switch: the old Nix everystate-java becomes the
+      # suite's launcher; any other JAVA, or none, stays as it is.
+      stale-java = pkgs.runCommand "stale-java" {
+        nativeBuildInputs = [ pkgs.zsh ];
+        zshenv = pkgs.writeText "zshenv" self.darwinConfigurations.example.config.environment.etc."zshenv".text;
+        want = self.darwinConfigurations.example.config.environment.variables.JAVA;
+      } ''
+        export __NIX_DARWIN_SET_ENVIRONMENT_DONE=1
+        # zsh -f still reads the build machine's /etc/zshenv, which marks itself as
+        # read; without the unset the file under test would return at once.
+        java() { zsh -f -c 'setopt rcs; unset __ETC_ZSHENV_SOURCED; source $zshenv; print -r -- "''${JAVA-unset}"'; }
+        got=$(JAVA=/nix/store/43zk48nw7hhz513syfjcj1mha5xif97h-everystate-0.4.3/bin/everystate-java java)
+        echo "old value: $got"
+        [ "$got" = "$want" ]
+        [ "$(JAVA=/nix/store/x-temurin-bin-21/bin/java java)" = /nix/store/x-temurin-bin-21/bin/java ]
+        [ "$(unset JAVA; java)" = unset ]
+        touch $out
+      '';
       shell-secrets-loader = pkgs.runCommand "shell-secrets-loader" {
         nativeBuildInputs = [ pkgs.bash pkgs.zsh pkgs.coreutils ];
         script = ./packages/secrets-render.sh;

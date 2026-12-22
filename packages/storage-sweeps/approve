@@ -1,0 +1,12 @@
+#!/bin/sh
+# Copies the storage sweeps from ~/.pi/agent/bin (or the bin folder given as
+# $1) over the approved copies in this folder and shows the change. Nothing
+# runs differently until it is committed, relocked and rebuilt
+# (../storage-sweep.nix).
+set -eu
+src=${1:-$HOME/.pi/agent/bin}
+here=$(cd "$(dirname "$0")" && pwd)
+for f in trash-expire tmp-sweep artifacts-sweep scratch-sweep artifacts-archive guard-saves-expire lib/sweep.sh lib/lsof-names.sh; do
+  cp "$src/$f" "$here/$f"
+done
+git -C "$here" --no-pager diff --stat -- .

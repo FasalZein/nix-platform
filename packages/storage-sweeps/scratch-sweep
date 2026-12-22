@@ -1,0 +1,72 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# scratch-sweep: remove old session work folders from ~/.pi/scratch (owner
+# decision 2026-12-18: agents put screenshots, copied repositories, builds,
+# logs and trial output in ~/.pi/scratch/<session id>/, exported as
+# PI_SCRATCH; a nightly job deletes an entry after its last write, "Delete
+# it": no move, no keep list; "Scratch 2 days", 2026-12-22, replaced 7 days).
+# Selects every top-level entry of ~/.pi/scratch where nothing, the entry
+# included, has a ctime newer than N days (the one age rule, sweep_old in
+# lib/sweep.sh; lstat, no symlink followed; default 2) and that no running
+# process holds (an open file or a working folder inside, or a command line
+# naming it, or PI_SCRATCH in its environment). A running pi session holds its
+# own folder open (extensions/storage-daily.ts), so a session that was quiet
+# for days keeps it. One entry in use keeps the whole session folder.
+# Deletes run in batches with a rename aside between two process snapshots
+# (lib/sweep.sh, "the batch delete"); after a failed snapshot, or another helper
+# that fails, the run deletes nothing more and exits 4.
+# A name with a control character counts as held (lib/sweep.sh: sweep_held).
+# An entry with a volume mounted inside it is kept and listed as kept-mount.
+# Without --delete it only lists. A missing ~/.pi/scratch is not an error:
+# exit 0, nothing to do. Each removal is logged to
+# ~/.pi/artifacts/storage/scratch-sweep.log.
+# Usage: scratch-sweep [--delete] [--days N]
+#   test mode only (SWEEP_TEST=1): [--root DIR] [--paths0]
+set -u
+export LC_ALL=C
+SWEEP_NAME=scratch-sweep
+. "$(dirname "$0")/lib/sweep.sh"
+DAYS=2; DELETE=0; PATHS0=0
+ROOT=$HOME/.pi/scratch
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --delete) DELETE=1;;
+    --days) DAYS=${2:-}; shift;;
+    --root) sweep_test_opt "$1"; ROOT=${2:-}; shift;;
+    --paths0) sweep_test_opt "$1"; PATHS0=1;;
+    -h|--help) sed -n '3,23p' "$0"; exit 0;;
+    *) echo "scratch-sweep: unknown argument: $1" >&2; exit 64;;
+  esac
+  shift
+done
+sweep_days "$DAYS"
+if [ ! -e "$ROOT" ] && [ ! -L "$ROOT" ]; then
+  [ "$PATHS0" = 1 ] || echo "scratch-sweep: $ROOT does not exist; nothing to do"
+  exit 0
+fi
+root=$(sweep_root "$ROOT" "$HOME/.pi/scratch") || exit 2
+sweep_lock
+[ "$DELETE" = 1 ] && sweep_log_ready
+work=$(mktemp -d "${TMPDIR:-/tmp}/scratch-sweep.XXXXXX") || exit 2
+SWEEP_CLEAN+=("$work")
+SWEEP_WORK=$work
+ref=$(sweep_ref $((SWEEP_NOW - DAYS * 86400))) || exit 2
+
+# With --delete each batch takes its own snapshots.
+if [ "$DELETE" = 1 ]; then sweep_batch_start "$root"; else sweep_look "$root" || exit 4; fi
+[ "$PATHS0" = 1 ] || printf '%s\t%s\t%s\t%s\n' KIB MTIME ACTION PATH
+find -P "$root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null > "$work/list"
+while IFS= read -r -d '' e; do
+  sweep_old "$e" "$ref" || continue
+  if [ "$DELETE" = 1 ]; then sweep_batch_add "$root" "$ref" "$e"; continue; fi
+  action=would-remove
+  sweep_held "$root" "${e##*/}" && action=kept-held
+  # A volume mounted inside the entry: never removed (the rm would empty it).
+  [ "$action" = would-remove ] && sweep_mount_inside "$e" && action=kept-mount
+  if [ "$PATHS0" = 1 ]; then [ "$action" = kept-held ] || printf '%s\0' "$e"; continue; fi
+  m=$(stat -f %m -- "$e" 2>/dev/null) || m=0
+  sweep_row "$(sweep_kib "$e")" "$m" "$action" "$e"
+done < "$work/list"
+[ "$PATHS0" = 1 ] && { [ "$SWEEP_BLIND" = 0 ] && exit 0; exit 4; }
+[ "$DELETE" = 1 ] && sweep_batch_run "$root" "$ref"
+sweep_batch_end "older than $DAYS days ($([ "$DELETE" = 1 ] && echo removed || echo list only))"

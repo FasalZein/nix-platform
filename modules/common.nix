@@ -84,6 +84,17 @@ in
   # end: types.lines joins a host's lib.mkAfter text with one newline.
   programs.zsh.interactiveShellInit = "eval \"$(${pkgs.direnv}/bin/direnv hook zsh)\"";
 
+  # A new shell that inherits __NIX_DARWIN_SET_ENVIRONMENT_DONE skips
+  # environment.variables, so every pane of a terminal server started before the
+  # 2026-12-19 switch still gets the Nix everystate-java, which has no --which.
+  # Only that old value is replaced: any other JAVA (devenv, one command) stays.
+  # mkBefore and one trailing newline: a host's own text follows on a new line.
+  programs.zsh.shellInit = lib.mkBefore ''
+    case "''${JAVA-}" in
+      /nix/store/*-everystate-*/bin/everystate-java) export JAVA=${lib.escapeShellArg everystateJava} ;;
+    esac
+  '';
+
   # Nix profile dirs first in login zsh. ~/.zprofile and ~/.zshrc prepend
   # Homebrew, ~/.bun/bin and ~/.local/bin after /etc/zshenv sets PATH; zsh
   # reads /etc/zlogin after ~/.zshrc, so ~/.zshrc stays untouched. nix-darwin
