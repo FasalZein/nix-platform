@@ -41,6 +41,8 @@
 # sweep_tasks_select), so artifacts-sweep and artifacts-archive select by one
 # rule.
 CDPATH=
+# A pipeline fails when any of its steps fails (the rule of sweep_unknown).
+set -o pipefail
 # shellcheck source=lsof-names.sh
 . "${BASH_SOURCE[0]%/*}/lsof-names.sh"
 if [ -z "${HOME:-}" ] || [ "${HOME#/}" = "${HOME:-}" ]; then
@@ -245,8 +247,12 @@ sweep_remove() {
     sweep_log refused-outside-root "$kib" "$when" "$shown" || return 3
     return 1
   fi
-  if sweep_mount_inside "$e"; then
+  if sweep_mount_inside "$e" && [ "$SWEEP_BLIND" = 0 ]; then
     sweep_log refused-mount "$kib" "$when" "$shown" || return 3
+    return 1
+  fi
+  if [ "$SWEEP_BLIND" = 1 ]; then
+    sweep_log refused-unknown "$kib" "$when" "$shown" || return 3
     return 1
   fi
   sweep_log removing "$kib" "$when" "$shown" || return 3
@@ -285,79 +291,145 @@ sweep_open_up() {
 # escapes). A mount whose device field holds a blank (autofs "map ...") is
 # not parsed; none lies under the sweeps' roots.
 sweep_mount_inside() {
-  local m p=$1
-  m=$(/sbin/mount 2>/dev/null) || return 0
-  [ -n "$m" ] || return 0
+  local m p=$1 rc
+  m=$(/sbin/mount 2>/dev/null) && [ -n "$m" ] || { sweep_unknown "the mount table"; return 0; }
+  # 7, not 1, for "none": an awk that fails must not read as that answer.
   printf '%s\n' "$m" | sed -n 's/^[^ ]* on \(.*\) ([^()]*)$/\1/p' | A=$p B=/System/Volumes/Data$p awk '
     BEGIN { a = ENVIRON["A"]; b = ENVIRON["B"] }
+    $0 == "/" { whole = 1 }
     $0 == a || $0 == b || index($0, a "/") == 1 || index($0, b "/") == 1 { found = 1 }
-    END { exit found ? 0 : 1 }'
+    END { exit found ? 0 : whole ? 7 : 8 }'
+  rc=$?
+  [ "$rc" = 7 ] && return 1
+  [ "$rc" = 0 ] || sweep_unknown "the mount table"
+  return 0
+}
+
+# ---------- a helper that fails means "I do not know"
+# The one rule for lsof, ps, awk, grep, perl and the rest: only a whole answer
+# may lead to a delete. A helper that fails, or whose output is cut short, goes
+# to sweep_unknown. From then on sweep_held says "held" for every entry and
+# sweep_look takes no new snapshot, so the run deletes nothing more, and it ends
+# with exit 4. How a cut shows although the helper exits 0: every list ends with
+# the line $SWEEP_WHOLE, and the lsof and ps lists must name every process that
+# ran before and after them.
+SWEEP_KNOWN=0 # 1: the snapshot in $SWEEP_WORK is whole
+SWEEP_BLIND=0 # 1: a helper failed in this run
+SWEEP_WHOLE=$'\002'
+sweep_unknown() {
+  [ "$SWEEP_BLIND" = 1 ] || echo "$SWEEP_NAME: cannot tell what is in use ($1 failed or was cut short); nothing more is deleted in this run" >&2
+  SWEEP_KNOWN=0; SWEEP_BLIND=1
+}
+sweep_whole() { [ "$(tail -n 1 -- "$1" 2>/dev/null)" = "$SWEEP_WHOLE" ]; }
+# sweep_finds <grep arguments>: found, or grep could not tell.
+sweep_finds() {
+  grep "$@" 2>/dev/null
+  case $? in 0) return 0;; 1) return 1;; *) sweep_unknown grep; return 0;; esac
 }
 
 # ---------- the process snapshot (tmp-sweep, scratch-sweep, artifacts-archive)
 # One lsof snapshot (open files, cwd, mapped files, unix sockets by their bind
 # path, open files already unlinked) and one ps snapshot of command lines, in
 # the folder $SWEEP_WORK; /tmp, /var and /etc paths in their /private form.
-# lsof runs under a timeout (SWEEP_LSOF_TIMEOUT, 60 s). A timeout, a failure
-# or a snapshot without this script's own pid is tried twice more; then
-# sweep_snapshot returns 1 and the caller deletes nothing that depends on it.
+# lsof runs under a timeout (SWEEP_LSOF_TIMEOUT, 60 s). A snapshot that is not
+# whole is tried twice more; then sweep_snapshot returns 1 (sweep_unknown).
 SWEEP_WORK=
+# Through a pipe to cat: lsof exits 0 when the disk is full and its list is cut
+# short, cat does not. The timeout ends both: a child of lsof may hold the pipe.
 sweep_run_lsof() {
-  local lp wp rc
-  LC_ALL=C "$SWEEP_LSOF_CMD" -n -P -w -Fn > "$1" 2>/dev/null &
+  local lp cp wp rc crc
+  /bin/rm -f -- "$SWEEP_WORK/pipe"
+  mkfifo "$SWEEP_WORK/pipe" || return 1
+  LC_ALL=C "$SWEEP_LSOF_CMD" -n -P -w -Fn > "$SWEEP_WORK/pipe" 2>/dev/null &
   lp=$!
-  ( sleep "$SWEEP_LSOF_TIMEOUT" & s=$!; trap 'kill "$s" 2>/dev/null; exit 0' TERM; wait "$s"; kill -9 "$lp" 2>/dev/null ) &
+  cat < "$SWEEP_WORK/pipe" > "$1" 2>/dev/null &
+  cp=$!
+  ( sleep "$SWEEP_LSOF_TIMEOUT" & s=$!; trap 'kill "$s" 2>/dev/null; exit 0' TERM; wait "$s"; kill -9 "$lp" "$cp" 2>/dev/null ) &
   wp=$!
   wait "$lp"; rc=$?
+  wait "$cp"; crc=$?
   kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
-  [ "$rc" -lt 128 ] && grep -qx "p$$" "$1"
+  [ "$rc" = 0 ] && [ "$crc" = 0 ]
+}
+# The user's own processes: pid, state, effective user.
+sweep_pids() { ps -x -o pid=,stat=,uid= > "$1" 2>/dev/null; }
+# sweep_take: one try of the snapshot. The PI_SCRATCH value of each process that
+# shows its environment joins the command lines: a job a pi session started
+# holds that session's work folder. Only that variable is kept (an environment
+# holds secrets). The awk step writes the names as paths and checks that no list
+# is cut: every process of $SWEEP_WORK/before that still runs in after must be in
+# all three. Left out: a process that is ending (Z, E) and one that runs as
+# another user (ps itself, sudo), which lsof does not show without root.
+sweep_take() {
+  local w=$SWEEP_WORK LC_ALL=C
+  # Exported in this function only: ps and awk read it.
+  export LC_ALL
+  sweep_pids "$w/before" && sweep_run_lsof "$w/lsof" &&
+    ps -axww -o pid=,command= > "$w/ps" 2>/dev/null &&
+    ps -axwwE -o pid=,command= 2>/dev/null | /usr/bin/perl -ne 'next unless /^\s*(\d+)/; my $pid = $1; print join(" ", $pid, /PI_SCRATCH=[^ ]+/g), "\n" or exit 1' > "$w/env" &&
+    sweep_pids "$w/after" && lsof_names < "$w/lsof" > "$w/names" &&
+    ME=$$ U=$(id -u) END_LINE=$SWEEP_WHOLE awk '
+      FNR == 1 { file++ }
+      file <= 2 && ($2 ~ /[ZE]/ || $3 != ENVIRON["U"]) { next }
+      file == 1 { before[$1]; next }
+      file == 2 { if ($1 in before) need[$1]; next }
+      file == 3 && /^p/ { lsof[substr($0, 2)]; next }
+      file == 3 && /^n/ { p = substr($0, 2)
+        if (p ~ /^\/(tmp|var|etc)\// || p == "/tmp") p = "/private" p
+        print p; next }
+      file == 4 { ps[$1]; next }
+      file == 5 { env[$1]; next }
+      END { if (!(ENVIRON["ME"] in need)) exit 1
+        for (p in need) if (!(p in lsof) || !(p in ps) || !(p in env)) exit 1
+        print ENVIRON["END_LINE"] }' "$w/before" "$w/after" "$w/names" "$w/ps" "$w/env" | cat > "$w/paths" &&
+    sweep_whole "$w/paths" && cat "$w/env" >> "$w/ps"
 }
 # sweep_snapshot: a fresh snapshot into $SWEEP_WORK/paths and $SWEEP_WORK/ps.
-# The PI_SCRATCH value of each process that shows its environment joins the
-# command lines: a job a pi session started holds that session's work folder.
-# Only that variable is kept (an environment holds secrets).
 sweep_snapshot() {
   local try=1
-  until sweep_run_lsof "$SWEEP_WORK/lsof" && LC_ALL=C ps -axww -o command= > "$SWEEP_WORK/ps" 2>/dev/null; do
+  SWEEP_KNOWN=0
+  until sweep_take; do
     if [ "$try" = 3 ]; then
       echo "$SWEEP_NAME: the process snapshot failed 3 times (lsof timeout or error)" >&2
-      return 1
+      sweep_unknown "the process snapshot"; return 1
     fi
     try=$((try + 1)); sleep "$SWEEP_LSOF_PAUSE"
   done
-  LC_ALL=C ps -axwwE -o command= 2>/dev/null | grep -oE 'PI_SCRATCH=[^ ]+' >> "$SWEEP_WORK/ps"
-  # The names decoded (lsof-names.sh). A failure here is a failed snapshot, not
-  # an empty one: with no names nothing would count as held.
-  { lsof_names < "$SWEEP_WORK/lsof" > "$SWEEP_WORK/names" &&
-    sed -n 's/^n//p' "$SWEEP_WORK/names" | sed -e 's#^/tmp/#/private/tmp/#' -e 's#^/tmp$#/private/tmp#' \
-      -e 's#^/var/#/private/var/#' -e 's#^/etc/#/private/etc/#' > "$SWEEP_WORK/paths"; } || {
-    echo "$SWEEP_NAME: the process snapshot could not be read" >&2; return 1; }
+  SWEEP_KNOWN=1
 }
 # sweep_heldnames <resolved-folder>: the names in it that an lsof path lies in;
 # the line 001 when a path that may lie in it has an unreadable name.
 sweep_heldnames() {
-  A=$1/ awk 'BEGIN { a = ENVIRON["A"] }
+  A=$1/ END_LINE=$SWEEP_WHOLE awk 'BEGIN { a = ENVIRON["A"] }
     (i = index($0, "\001")) { p = substr($0, 1, i - 1); if (index(a, p) == 1 || (index(p, a) == 1 && substr(p, length(a) + 1) !~ /\//)) { print "\001"; next } }
-    index($0, a) == 1 { s = substr($0, length(a) + 1); sub(/\/.*/, "", s); if (s != "") print s }' "$SWEEP_WORK/paths" | sort -u > "$SWEEP_WORK/held"
+    index($0, a) == 1 { s = substr($0, length(a) + 1); sub(/\/.*/, "", s); if (s != "" && !(s in seen)) { seen[s]; print s } }
+    $0 == ENVIRON["END_LINE"] { whole = 1 }
+    END { if (whole) print ENVIRON["END_LINE"] }' "$SWEEP_WORK/paths" 2>/dev/null | cat > "$SWEEP_WORK/held" &&
+    sweep_whole "$SWEEP_WORK/held" && return 0
+  sweep_unknown awk; return 1
 }
+# sweep_look <resolved-folder>: a fresh look at what is in use in it; none after
+# a helper failed in this run.
+sweep_look() { [ "$SWEEP_BLIND" = 0 ] && sweep_snapshot && sweep_heldnames "$1"; }
 # sweep_held <resolved-folder> <name>: a process holds <folder>/<name> (after
 # sweep_heldnames <folder>) or a command line names it. A path with a control
 # character counts as held: lsof prints a newline in a name escaped and grep
 # would split the pattern at it, so the check cannot be made. So does every
 # name in a folder where lsof printed a name that cannot be read.
+# Without a whole snapshot everything counts as held (sweep_unknown).
 sweep_held() {
   local p
+  [ "$SWEEP_KNOWN" = 1 ] || return 0
   case "$1/$2" in *[[:cntrl:]]*) return 0;; esac
-  grep -Fxq -e "$2" -e $'\001' "$SWEEP_WORK/held" && return 0
-  p=$(sweep_ps_name "$1/$2")
-  grep -Fq -- "$p" "$SWEEP_WORK/ps" && return 0
-  case "$1" in /private/tmp|/private/tmp/*|/private/var/*|/private/etc/*) grep -Fq -- "${p#/private}" "$SWEEP_WORK/ps" && return 0;; esac
+  sweep_finds -Fxq -e "$2" -e $'\001' "$SWEEP_WORK/held" && return 0
+  p=$(sweep_ps_name "$1/$2") && [ -n "$p" ] || { sweep_unknown perl; return 0; }
+  sweep_finds -Fq -- "$p" "$SWEEP_WORK/ps" && return 0
+  case "$1" in /private/tmp|/private/tmp/*|/private/var/*|/private/etc/*) sweep_finds -Fq -- "${p#/private}" "$SWEEP_WORK/ps" && return 0;; esac
   return 1
 }
 # sweep_ps_name <path>: the path as ps under LC_ALL=C prints it (vis(3)): each
 # byte of a non-ASCII letter as M-x, M^X or \240. The name is put into that form,
-# not the ps text back: a literal M-x on a command line reads the same. Should
-# perl fail, the empty text matches every line: held.
+# not the ps text back: a literal M-x on a command line reads the same.
 sweep_ps_name() {
   local LC_ALL=C
   case "$1" in
@@ -384,7 +456,8 @@ sweep_ps_name() {
 # processes of other users, which lsof does not show without root. A process
 # that opens an entry of step 2 by path finds nothing, as after a delete; when
 # another process holds that entry, it is back within one snapshot.
-# A snapshot that fails skips its batch: everything aside goes back.
+# A snapshot that fails, or any other helper (sweep_unknown), ends the deleting:
+# everything aside goes back, the rest of the run is skipped, the exit is 4.
 # A run killed in between leaves .sweep-aside.* entries: the next run puts them
 # back first (sweep_restore_all). The rename sets the ctime of the entry
 # itself, so an entry put back counts as new again for the age rule.
@@ -395,7 +468,7 @@ if [ "$SWEEP_TEST" = 1 ]; then
   SWEEP_BEFORE=${SWEEP_TEST_BEFORE_DELETE:-}; SWEEP_AFTER=${SWEEP_TEST_AFTER_ASIDE:-}
   SWEEP_BATCH_MAX=${SWEEP_TEST_BATCH:-200}
 fi
-SWEEP_N=0; SWEEP_TOTAL=0; SWEEP_FAILED=0; SWEEP_SKIPPED=0; SWEEP_SNAPPED=0
+SWEEP_N=0; SWEEP_TOTAL=0; SWEEP_FAILED=0; SWEEP_SKIPPED=0
 # sweep_row <kib> <epoch> <action> <path>: one line of the list, counted.
 sweep_row() {
   case "$3" in
@@ -432,11 +505,10 @@ sweep_batch_run() {
   local root=$1 ref=$2 e a name i rc action
   local es=() ks=() ms=() ss=()
   [ "${#SWEEP_BATCH[@]}" -gt 0 ] || return 0
-  if ! sweep_snapshot; then
+  if ! sweep_look "$root"; then
     for e in "${SWEEP_BATCH[@]}"; do sweep_row 0 0 skipped-no-snapshot "$e"; done
     SWEEP_BATCH=(); return 0
   fi
-  sweep_heldnames "$root"
   for e in "${SWEEP_BATCH[@]}"; do
     name=${e##*/}; a=$root/$SWEEP_ASIDE$name
     local kib m stamp
@@ -447,23 +519,22 @@ sweep_batch_run() {
     [ -n "$SWEEP_BEFORE" ] && sh -c "$SWEEP_BEFORE" hook "$e"
     # Its aside name holds the leftover of a killed run: that one goes first.
     if [ -e "$a" ] || [ -L "$a" ]; then sweep_row "$kib" "$m" kept-until-next-run "$e"; continue; fi
-    stamp=$(sweep_stamp "$e")
+    # Gone meanwhile, or stat failed: an empty stamp would equal a later empty one.
+    stamp=$(sweep_stamp "$e") && [ -n "$stamp" ] || continue
     sweep_old "$e" "$ref" || continue
     if ! /bin/mv -- "$e" "$a" 2>/dev/null; then sweep_row "$kib" "$m" failed "$e"; continue; fi
     es+=("$e"); ks+=("$kib"); ms+=("$m"); ss+=("$stamp")
   done
   SWEEP_BATCH=()
-  [ "${#es[@]}" -gt 0 ] || { SWEEP_SNAPPED=1; return 0; }
+  [ "${#es[@]}" -gt 0 ] || return 0
   if [ -n "$SWEEP_AFTER" ]; then for e in "${es[@]}"; do sh -c "$SWEEP_AFTER" hook "$e"; done; fi
-  if ! sweep_snapshot; then
+  if ! sweep_look "$root"; then
     for i in "${!es[@]}"; do
       e=${es[$i]}; sweep_restore "$root/$SWEEP_ASIDE${e##*/}"
       sweep_row "${ks[$i]}" "${ms[$i]}" skipped-no-snapshot "$e"
     done
     return 0
   fi
-  SWEEP_SNAPPED=1
-  sweep_heldnames "$root"
   for i in "${!es[@]}"; do
     e=${es[$i]}; name=${e##*/}; a=$root/$SWEEP_ASIDE$name
     # The entry's own ctime is the rename's, so it is judged by its inode, size
@@ -480,14 +551,13 @@ sweep_batch_run() {
     sweep_row "${ks[$i]}" "${ms[$i]}" "$action" "$e"
   done
 }
-# sweep_batch_end <what>: the summary line; exit 4 when entries waited and no
-# snapshot worked, 1 when a delete failed. Batches skipped in a run that did
-# work are only named: the next night takes them.
+# sweep_batch_end <what>: the summary line; exit 4 when a helper failed (what
+# was skipped waits for the next night), 1 when a delete failed.
 sweep_batch_end() {
   printf '%s: %s entries, %s KiB %s%s%s\n' "$SWEEP_NAME" "$SWEEP_N" "$SWEEP_TOTAL" "$1" \
     "$([ "$SWEEP_FAILED" -gt 0 ] && echo ", $SWEEP_FAILED failed")" \
     "$([ "$SWEEP_SKIPPED" -gt 0 ] && echo ", $SWEEP_SKIPPED skipped (no process snapshot)")"
-  [ "$SWEEP_SKIPPED" -gt 0 ] && [ "$SWEEP_SNAPPED" = 0 ] && exit 4
+  [ "$SWEEP_BLIND" = 1 ] && exit 4
   [ "$SWEEP_FAILED" = 0 ]
 }
 
@@ -496,12 +566,46 @@ sweep_batch_end() {
 # bin/artifacts-sweep). The keep list fails closed: exit 2, nothing selected.
 # sweep_keep_load <keep-file> <resolved-root> <root-as-given>: reads the keep
 # list into SWEEP_KEEPS (paths relative to the root) and SWEEP_KEEP_ABSENT
-# (marked lines that name nothing today).
-SWEEP_KEEPS=(); SWEEP_KEEP_ABSENT=(); SWEEP_KEEP_FILE=
+# (marked lines that name nothing today). The disk ignores case and Unicode
+# form, a text compare does not, so a line is kept in the spelling of the disk
+# (sweep_keep_add), never as typed.
+SWEEP_KEEPS=(); SWEEP_KEEP_ABSENT=(); SWEEP_KEEP_ABSENT_PATHS=(); SWEEP_KEEP_FILE=; SWEEP_KEEP_ROOT=
 sweep_keep_bad() { echo "$SWEEP_NAME: keep list $SWEEP_KEEP_FILE: $1; nothing selected" >&2; exit 2; }
+# sweep_keep_add <path relative to the root>: adds the path as the disk spells
+# it: each part is the folder entry with the same device and inode. When a part
+# is a symlink, the place it leads to (inside the root) is kept too.
+sweep_keep_add() {
+  local k n=0
+  # shellcheck disable=SC2016 # perl code
+  while IFS= read -r -d '' k; do
+    SWEEP_KEEPS+=("$k"); n=$((n + 1))
+  done < <(/usr/bin/perl -MCwd=realpath -e '
+    my ($root, $k) = @ARGV; my @r = stat $root or exit 1;
+    sub spell { my $at = $root; my @out;
+      for my $c (grep { $_ ne "" && $_ ne "." } split m{/}, $_[0]) {
+        my @s = lstat "$at/$c" or exit 1; my $name;
+        opendir(my $d, $at) or exit 1;
+        while (defined(my $e = readdir $d)) {
+          next if $e eq "." || $e eq "..";
+          if ($e eq $c) { $name = $e; last }
+          my @t = lstat "$at/$e"; $name = $e if @t && $t[0] == $s[0] && $t[1] == $s[1];
+        }
+        defined $name or exit 1; push @out, $name; $at .= "/$name";
+      }
+      return join "/", @out; }
+    my @found = (spell($k)); my $to = realpath("$root/$k");
+    if (defined $to && -e $to) {
+      for (my ($p, $rest) = ($to, ""); $p =~ s{/([^/]*)\z}{} && $p ne ""; ) {
+        $rest = $rest eq "" ? $1 : "$1/$rest"; my @s = stat $p or last;
+        if ($s[0] == $r[0] && $s[1] == $r[1]) { my $t = spell($rest); push @found, $t if $t ne $found[0]; last }
+      }
+    }
+    print map { "$_\0" } @found' "$SWEEP_KEEP_ROOT" "$1")
+  [ "$n" -gt 0 ]
+}
 sweep_keep_load() {
   local KEEP=$1 ROOT=$2 GIVEN=$3 keep_text k orig marked bad_lines=()
-  SWEEP_KEEP_FILE=$KEEP; SWEEP_KEEPS=(); SWEEP_KEEP_ABSENT=()
+  SWEEP_KEEP_FILE=$KEEP; SWEEP_KEEP_ROOT=$ROOT; SWEEP_KEEPS=(); SWEEP_KEEP_ABSENT=(); SWEEP_KEEP_ABSENT_PATHS=()
   [ -f "$KEEP" ] || sweep_keep_bad "missing"
   [ -r "$KEEP" ] || sweep_keep_bad "unreadable"
   keep_text=$(cat -- "$KEEP" 2>/dev/null && echo x) || sweep_keep_bad "unreadable"
@@ -532,9 +636,9 @@ sweep_keep_load() {
     while case "$k" in */) true;; *) false;; esac; do k=${k%/}; done
     case "/$k/" in //|*/../*) sweep_keep_bad "line names no folder or holds ..: $orig";; esac
     if [ -e "$ROOT/$k" ] || [ -L "$ROOT/$k" ]; then
-      SWEEP_KEEPS+=("$k")
+      sweep_keep_add "$k" || sweep_keep_bad "cannot find on the disk what this line names: $orig"
     elif [ "$marked" = 1 ]; then
-      SWEEP_KEEP_ABSENT+=("$orig")
+      SWEEP_KEEP_ABSENT+=("$orig"); SWEEP_KEEP_ABSENT_PATHS+=("$k")
     else
       bad_lines+=("$orig")
     fi
@@ -551,7 +655,14 @@ sweep_keep_absent_note() { # $1 = fd: the marked lines that name nothing today, 
   done
 }
 sweep_kept() { # $1 = path relative to the root
-  local k
+  local k i
+  # A marked line whose folder appeared after the list was read.
+  for i in "${!SWEEP_KEEP_ABSENT_PATHS[@]}"; do
+    k=${SWEEP_KEEP_ABSENT_PATHS[$i]}
+    [ -e "$SWEEP_KEEP_ROOT/$k" ] || [ -L "$SWEEP_KEEP_ROOT/$k" ] || continue
+    sweep_keep_add "$k" || return 0
+    unset "SWEEP_KEEP_ABSENT_PATHS[$i]"
+  done
   for k in "${SWEEP_KEEPS[@]+"${SWEEP_KEEPS[@]}"}"; do
     case "$1" in "$k"*) return 0;; esac
     case "$k" in "$1"/*) return 0;; esac

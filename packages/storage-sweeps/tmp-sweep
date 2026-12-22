@@ -26,6 +26,12 @@
 # like a word (Xxxx, xxxx, XXXX), or nothing but word pieces of 3 or more such
 # letters with digits around them (NewSet2). About one random suffix in five
 # looks like that too and stays: a wrong keep is cheap, a wrong delete is not.
+# A suffix that holds a date or a time is a name a person chose too
+# (backup-1222T1430, photos-20261222A, log-101756Z, report-Q3FY26, trip-Dec22AB):
+# 4 digits in a row, a month beside a digit, Q1 to Q4 in front, FY26, W51, 14h30, 2PM or
+# 12T14; and so is a name with a whole date in front of its suffix
+# (db-2026-12-22-RC2aB1). Few random suffixes look like that
+# (190 of 31,002 real names, 2026-12-22); they stay.
 #   A  tmp.<suffix>           mktemp's default name (tmp.XXXXXXXXXX)
 #   B  <word>[-<word>]...[-.]<suffix>   a lowercase harness prefix: server-data-*,
 #                            an-handlers-*, sc-shell-guard-*, ts-gate-test-*,
@@ -53,8 +59,8 @@
 # line names it. Deletes run in batches of 200 with two snapshots each: the
 # entry is renamed aside between them, so a process that opened it after the
 # first one shows in the second (lib/sweep.sh, "the batch delete", with the
-# window that remains). A snapshot that fails three times skips its batch; the
-# run goes on, and exits 4 only when no snapshot worked at all.
+# window that remains). A snapshot that fails three times, or another helper
+# that fails, ends the deleting: the run exits 4 and the next night goes on.
 # An entry with a volume mounted inside it is kept (kept-mount). A name with a control character never passes the
 # allowlist, and the shared held check also counts it as held.
 # Each removal is logged to ~/.pi/artifacts/storage/tmp-sweep.log.
@@ -69,7 +75,7 @@ while [ $# -gt 0 ]; do
     --days) DAYS=${2:-}; shift;;
     --root) sweep_test_opt "$1"; ROOTS+=("${2:-}"); shift;;
     --paths0) sweep_test_opt "$1"; PATHS0=1;;
-    -h|--help) sed -n '3,60p' "$0"; exit 0;;
+    -h|--help) sed -n '3,66p' "$0"; exit 0;;
     *) echo "tmp-sweep: unknown argument: $1" >&2; exit 64;;
   esac
   shift
@@ -97,10 +103,14 @@ re_c='^([a-z0-9]+-pg|[a-z0-9]*pg|pgderiv)\.([A-Za-z0-9]{4,10})$'
 re_d='^pi-(codemode-[0-9a-f]{16}\.png|bash-[0-9a-f]{16}\.log)$'
 re_e='^sweep-ref\.([0-9]+\.)?[A-Za-z0-9]{6}$'
 re_uuid='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
-# reads_as_word <suffix>: see the header.
+# chosen <suffix>: see the header.
 re_word4='([A-Za-z][a-z]{3}|[A-Z]{4})'
 re_words='^[0-9]*([A-Z]?[a-z]{3,}|[A-Z][a-z]{2,}|[A-Z]{3,})+[0-9]*$'
-reads_as_word() { [[ $1 =~ $re_word4 || $1 =~ $re_words ]]; }
+# A date or a time in a suffix, a whole date in a name: see the header.
+re_month='([Jj][Aa][Nn]|[Ff][Ee][Bb]|[Mm][Aa][Rr]|[Aa][Pp][Rr]|[Mm][Aa][Yy]|[Jj][Uu][Nn]|[Jj][Uu][Ll]|[Aa][Uu][Gg]|[Ss][Ee][Pp]|[Oo][Cc][Tt]|[Nn][Oo][Vv]|[Dd][Ee][Cc])'
+re_date="[0-9]{4}|[0-9]${re_month}|${re_month}[0-9]|(^|[0-9])Q[1-4]([^a-z]|$)|FY[0-9]{2}|W[0-5][0-9]|[0-9][Hh][0-5][0-9]|[0-9][AaPp][Mm]|[0-9]{2}T[0-9]{2}"
+re_dated='(^|[^0-9])(19|20)[0-9]{2}[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12][0-9]|3[01])([^0-9]|$)'
+chosen() { [[ $1 =~ $re_word4 || $1 =~ $re_words || $1 =~ $re_date ]]; }
 allowed() {
   local n=$1 s
   # Left aside by a killed run while its name was taken again: judged by name.
@@ -111,15 +121,16 @@ allowed() {
   case "$n" in *[-._a-z]"$uid"|*[-._a-z]"$uid"[-._]*) return 1;; esac
   [[ $n =~ $re_uuid ]] && return 1
   [[ $n =~ $re_d ]] && return 0
+  [[ $n =~ $re_dated ]] && return 1
   if [[ $n =~ $re_a ]]; then
-    s=${BASH_REMATCH[1]}; case "$s" in *[A-Z]*) reads_as_word "$s" || return 0;; esac
+    s=${BASH_REMATCH[1]}; case "$s" in *[A-Z]*) chosen "$s" || return 0;; esac
   fi
   if [[ $n =~ $re_b ]]; then
-    s=${BASH_REMATCH[2]}; case "$s" in *[A-Z]*) reads_as_word "$s" || return 0;; esac
+    s=${BASH_REMATCH[2]}; case "$s" in *[A-Z]*) chosen "$s" || return 0;; esac
   fi
   if [[ $n =~ $re_c ]]; then
     s=${BASH_REMATCH[2]}
-    case "$s" in *[!0-9]*) case "$s" in *[A-Z0-9]*) reads_as_word "$s" || return 0;; esac;; esac
+    case "$s" in *[!0-9]*) case "$s" in *[A-Z0-9]*) chosen "$s" || return 0;; esac;; esac
   fi
   return 1
 }
