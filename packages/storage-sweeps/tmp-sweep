@@ -21,6 +21,11 @@
 # least one upper-case letter (BSD mktemp draws from 62 characters; a suffix
 # without one, about 4 % of 6-character suffixes, is kept, which is safe; a
 # hash, a uid or a UUID is all lower case and never matches).
+# A suffix that reads as a word is a name a person chose (site-Backup,
+# tmp.Invoice, notes-FinalV2) and is never selected: 4 letters in a row written
+# like a word (Xxxx, xxxx, XXXX), or nothing but word pieces of 3 or more such
+# letters with digits around them (NewSet2). About one random suffix in five
+# looks like that too and stays: a wrong keep is cheap, a wrong delete is not.
 #   A  tmp.<suffix>           mktemp's default name (tmp.XXXXXXXXXX)
 #   B  <word>[-<word>]...[-.]<suffix>   a lowercase harness prefix: server-data-*,
 #                            an-handlers-*, sc-shell-guard-*, ts-gate-test-*,
@@ -29,7 +34,8 @@
 #   C  <word>-pg.<s> or <word>pg.<s>   throwaway Postgres clusters, the forms seen:
 #                            spotdelta-pg.kr76, prem-pg.*, t17pg.*, ladderpg.*,
 #                            pgderiv.*; <s> is 4 to 10 letters and digits
-#                            holding a digit or an upper-case letter
+#                            holding a digit or an upper-case letter, not a
+#                            word and not digits only (a date)
 #   D  pi-codemode-<16 hex>.png and pi-bash-<16 hex>.log   pi tool output files
 #   E  sweep-ref.[<pid>.]<6 letters or digits>   the sweeps' own reference
 #      files, leaked by every run until 2026-12-22 (the age rule keeps the
@@ -63,7 +69,7 @@ while [ $# -gt 0 ]; do
     --days) DAYS=${2:-}; shift;;
     --root) sweep_test_opt "$1"; ROOTS+=("${2:-}"); shift;;
     --paths0) sweep_test_opt "$1"; PATHS0=1;;
-    -h|--help) sed -n '3,54p' "$0"; exit 0;;
+    -h|--help) sed -n '3,60p' "$0"; exit 0;;
     *) echo "tmp-sweep: unknown argument: $1" >&2; exit 64;;
   esac
   shift
@@ -91,6 +97,10 @@ re_c='^([a-z0-9]+-pg|[a-z0-9]*pg|pgderiv)\.([A-Za-z0-9]{4,10})$'
 re_d='^pi-(codemode-[0-9a-f]{16}\.png|bash-[0-9a-f]{16}\.log)$'
 re_e='^sweep-ref\.([0-9]+\.)?[A-Za-z0-9]{6}$'
 re_uuid='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+# reads_as_word <suffix>: see the header.
+re_word4='([A-Za-z][a-z]{3}|[A-Z]{4})'
+re_words='^[0-9]*([A-Z]?[a-z]{3,}|[A-Z][a-z]{2,}|[A-Z]{3,})+[0-9]*$'
+reads_as_word() { [[ $1 =~ $re_word4 || $1 =~ $re_words ]]; }
 allowed() {
   local n=$1 s
   # Left aside by a killed run while its name was taken again: judged by name.
@@ -102,13 +112,14 @@ allowed() {
   [[ $n =~ $re_uuid ]] && return 1
   [[ $n =~ $re_d ]] && return 0
   if [[ $n =~ $re_a ]]; then
-    s=${BASH_REMATCH[1]}; case "$s" in *[A-Z]*) return 0;; esac
+    s=${BASH_REMATCH[1]}; case "$s" in *[A-Z]*) reads_as_word "$s" || return 0;; esac
   fi
   if [[ $n =~ $re_b ]]; then
-    s=${BASH_REMATCH[2]}; case "$s" in *[A-Z]*) return 0;; esac
+    s=${BASH_REMATCH[2]}; case "$s" in *[A-Z]*) reads_as_word "$s" || return 0;; esac
   fi
   if [[ $n =~ $re_c ]]; then
-    s=${BASH_REMATCH[2]}; case "$s" in *[A-Z0-9]*) return 0;; esac
+    s=${BASH_REMATCH[2]}
+    case "$s" in *[!0-9]*) case "$s" in *[A-Z0-9]*) reads_as_word "$s" || return 0;; esac;; esac
   fi
   return 1
 }

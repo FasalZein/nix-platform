@@ -3,7 +3,8 @@
 # artifacts-archive: move old artifact task folders to an external volume
 # (owner decision 2026-12-18: task folders where nothing changed for 14 days
 # move to the external SSD when it is plugged in; the *.md files stay on this
-# Mac beside a MOVED.txt that names the copy). Port of the one-time
+# Mac beside a MOVED.txt that names the copy; "text files stay here", owner,
+# 2026-12-22: .txt files up to 1 MB stay too, JSON and logs move). Port of the one-time
 # ~/.pi/artifacts/storage-2026-12-18/tools/archive-artifacts.py.
 # Selects the task folders ~/.pi/artifacts/<agent>/<task> by the one rule of
 # lib/sweep.sh (sweep_tasks_select, shared with artifacts-sweep: a directory
@@ -14,7 +15,7 @@
 # and folders a running process holds (an open file or a working folder
 # inside, or a command line naming it; lib/sweep.sh; a path with a control
 # character counts as held).
-# Also skipped: a folder that holds only *.md files (nothing to gain), a
+# Also skipped: a folder that holds only files that stay (nothing to gain), a
 # folder that holds a mount point (kept-mount), and a folder that failed
 # before and has not changed since (its newest ctime is in the failure note
 # ~/.pi/artifacts/storage/artifacts-archive.failed): it fails once, not every
@@ -34,14 +35,18 @@
 #   2c. make the copy durable: fsync of every file and folder of the copy and
 #      one F_FULLFSYNC (the drive writes its cache to the medium);
 #   3. build the replacement from the local folder: a hidden sibling
-#      .pi-archive-new.<task> with its *.md files (any case, symlinks not, in
-#      their subfolders) and a MOVED.txt that names the copy;
+#      .pi-archive-new.<task> with its files that stay (any case,
+#      symlinks not, in their subfolders) and a MOVED.txt that names the copy;
 #   4. take a fresh process snapshot (a held folder fails), then check the age
 #      rule again;
 #   5. rename the folder aside (.pi-archive-old.<task>) and the replacement
-#      into its place, compare the folder aside with the copy again (a write
-#      made before the rename shows here), and on a difference rename both
-#      back;
+#      into its place; take a snapshot again and look for both names (a process
+#      that opened a file after the snapshot of step 4 still has it open and
+#      would write into the folder aside); compare the folder aside with the
+#      copy again (a write of a process that is done shows here); when it is
+#      held, differs or no snapshot works, rename both back. The replacement
+#      then goes, unless a process used it while it stood in place: it stays
+#      as stale staging;
 #   6. remove the folder aside through sweep_remove (logged).
 # A folder that fails a step before 6 is left as it was, the copy this run
 # made is removed again (its name was free, so it is this run's own write);
@@ -52,7 +57,7 @@
 # with one line; a copy it could not remove then is noted
 # (~/.pi/artifacts/storage/artifacts-archive.orphans) and removed by the next
 # --move run that finds it under DIR. After step 5 the local folder always holds either the whole
-# original or its *.md files and MOVED.txt.
+# original or its files that stay and MOVED.txt.
 # While DIR is not mounted, --move writes what waits to
 # ~/.pi/artifacts/storage/artifacts-archive.waiting, one line: the epoch of the
 # first run that missed DIR, the number of folders, their KiB ("- -" when the
@@ -66,7 +71,7 @@
 #   SWEEP_TEST_AFTER_COPY (sh code run with the copy as $1 before the compare),
 #   SWEEP_TEST_BEFORE_FLUSH (sh code run with the copy as $1 before the flush),
 #   SWEEP_TEST_AFTER_SWAP (sh code run with the folder aside as $1 after the
-#   renames, before the second compare).
+#   renames, before the last snapshot and the second compare).
 set -u
 export LC_ALL=C
 SWEEP_NAME=artifacts-archive
@@ -84,7 +89,7 @@ while [ $# -gt 0 ]; do
     --root) sweep_test_opt "$1"; ROOT=${2:-}; shift;;
     --keep) sweep_test_opt "$1"; KEEP=${2:-}; shift;;
     --paths0) sweep_test_opt "$1"; PATHS0=1;;
-    -h|--help) sed -n '3,66p' "$0"; exit 0;;
+    -h|--help) sed -n '3,74p' "$0"; exit 0;;
     *) echo "artifacts-archive: unknown argument: $1" >&2; exit 64;;
   esac
   shift
@@ -114,14 +119,16 @@ ORPHANS=$SWEEP_LOG_DIR/artifacts-archive.orphans
 WAITING=$SWEEP_LOG_DIR/artifacts-archive.waiting
 
 # archivable <folder>: the rules beside the shared selection: not an agent
-# folder this script leaves alone, not moved before, more than *.md files.
+# folder this script leaves alone, not moved before, more than files that stay.
 archivable() {
   local rel=${1#"$root"/}
   case "${rel%%/*}" in .backup|storage|agent) return 1;; esac
   if [ -e "$1/MOVED.txt" ] || [ -L "$1/MOVED.txt" ]; then return 1; fi
-  ! md_only "$1"
+  ! stays_only "$1"
 }
-md_only() { [ -z "$(find -P "$1" -mindepth 1 ! -type d ! -iname '*.md' -print -quit 2>/dev/null)" ]; }
+# The files that stay on this Mac: *.md, and *.txt up to 1 MB (1048576 bytes).
+STAYS=( '(' -iname '*.md' -o -iname '*.txt' -size -1048577c ')' )
+stays_only() { [ -z "$(find -P "$1" -mindepth 1 ! -type d ! "${STAYS[@]}" -print -quit 2>/dev/null)" ]; }
 
 # waiting_count: "<folders> <KiB>" that would move. Runs in a subshell: a
 # refused keep list ends it, not the run (nothing moves today anyway).
@@ -216,18 +223,18 @@ same() {
   done < "$work/walk"
   /usr/bin/perl -e "$PERL_CMP" "$a" "$b" < "$work/files"
 }
-# replacement <folder> <new> <copy>: <new> with the *.md files of <folder>
+# replacement <folder> <new> <copy>: <new> with the files of <folder> that stay
 # and MOVED.txt naming <copy>.
 replacement() {
   local d=$1 n=$2 t=$3 f
   mkdir -- "$n" || return 1
-  ( cd -P -- "$d" && find -P . -type f -iname '*.md' -print0 ) > "$work/md" 2>/dev/null || return 1
+  ( cd -P -- "$d" && find -P . -type f "${STAYS[@]}" -print0 ) > "$work/stay" 2>/dev/null || return 1
   while IFS= read -r -d '' f; do
     f=${f#./}
     case "$f" in */*) mkdir -p -- "$n/${f%/*}" || return 1;; esac
     cp -p -- "$d/$f" "$n/$f" || return 1
-  done < "$work/md"
-  printf 'Moved by artifacts-archive on %s (owner decision 2026-12-18: task folders unchanged for %s days go to the external SSD). Only the *.md files stay here.\nFull copy: %s\n' "$today" "$DAYS" "$t" > "$n/MOVED.txt"
+  done < "$work/stay"
+  printf 'Moved by artifacts-archive on %s (owner decision 2026-12-18: task folders unchanged for %s days go to the external SSD). Only the *.md files and the .txt files up to 1 MB stay here.\nFull copy: %s\n' "$today" "$DAYS" "$t" > "$n/MOVED.txt"
 }
 # stamp <folder>: the newest ctime in the folder (nanoseconds as stat gives them).
 stamp() {
@@ -290,7 +297,7 @@ remove_copy() {
 archive_one() {
   local d=$1 agent=$2 task=$3 t=$4 kib=$5 m=$6 rc
   local new=$root/$agent/.pi-archive-new.$task old=$root/$agent/.pi-archive-old.$task
-  STATUS=
+  STATUS=; SWAPPED=0
   if [ -e "$new" ] || [ -L "$new" ] || [ -e "$old" ] || [ -L "$old" ]; then STATUS="failed-staging-exists"; return; fi
   mkdir -p -- "$dest/$agent" 2>/dev/null || { STATUS="failed-copy"; return; }
   copy_compare "$d" "$t" || return
@@ -314,14 +321,28 @@ archive_one() {
     mv -- "$old" "$d"; STATUS="failed-rename"; return
   fi
   [ -n "$AFTER_SWAP" ] && sh -c "$AFTER_SWAP" hook "$old"
-  if ! same "$old" "$t"; then
-    mv -- "$d" "$new" && mv -- "$old" "$d"
-    STATUS="failed-compare-after-rename"; return
-  fi
+  SWAPPED=1
+  # The snapshot first, then the compare: a process that had a file open is
+  # still there (held), or has ended and its write is in the compare. Both
+  # names: a bound socket and a command line keep the old one.
+  if ! sweep_snapshot; then STATUS="failed-snapshot"
+  elif sweep_heldnames "$root/$agent"; sweep_held "$root/$agent" "$task" || sweep_held "$root/$agent" "${old##*/}"; then STATUS="failed-held"
+  elif ! same "$old" "$t"; then STATUS="failed-compare-after-rename"; fi
+  if [ -n "$STATUS" ]; then mv -- "$d" "$new" && mv -- "$old" "$d"; return; fi
   sweep_remove "$root" 2 "$old" "$m" "$kib"; rc=$?
   [ "$rc" = 3 ] && sweep_fatal_log
   [ "$rc" = 0 ] || { STATUS="failed-remove"; return; }
   STATUS=moved
+}
+# unused <new> <folder> <agent>: nobody opened, changed or added a file in the
+# replacement <new> while it stood in the place of <folder>. Back under its
+# staging name no process can open it by path, so one look decides.
+unused() {
+  sweep_snapshot || return 1
+  sweep_heldnames "$root/$3"
+  sweep_held "$root/$3" "${1##*/}" && return 1
+  /bin/rm -f -- "$1/MOVED.txt"
+  same "$1" "$2"
 }
 # undo <folder> <agent> <task> <copy>: after a failure before step 6: the
 # staging folder and this run's copy go; the folder aside comes back if the
@@ -335,15 +356,14 @@ undo() {
     sweep_log kept-copy-original-aside 0 "$(date +%s)" "$old" || sweep_fatal_log
     return
   fi
-  if [ -d "$new" ] && [ ! -L "$new" ]; then /bin/rm -rf -- "$new"; fi
+  if [ -d "$new" ] && [ ! -L "$new" ]; then
+    if [ "$SWAPPED" = 0 ] || unused "$new" "$d" "$2"; then /bin/rm -rf -- "$new"
+    else sweep_log kept-used-replacement 0 "$(date +%s)" "$new" || sweep_fatal_log; fi
+  fi
   case "$t" in "$dest"/?*/?*) ;; *) return;; esac
-  if [ -e "$t" ] || [ -L "$t" ]; then
-    find -x -P "$t" -type d ! -perm -u=rwx -execdir /bin/chmod -h u+rwx {} \; 2>/dev/null
-    /bin/rm -rf -- "$t" 2>/dev/null
-    if [ ! -e "$t" ] && [ ! -L "$t" ]; then
-      sweep_log removed-own-copy 0 "$(date +%s)" "$t" || sweep_fatal_log
-      return
-    fi
+  if { [ -e "$t" ] || [ -L "$t" ]; } && remove_copy "$t"; then
+    sweep_log removed-own-copy 0 "$(date +%s)" "$t" || sweep_fatal_log
+    return
   fi
   if [ -e "$t" ] || [ -L "$t" ] || ! mounted "$DEST"; then
     # Left, or out of reach (the destination went away): noted, removed by the next run.
@@ -359,9 +379,7 @@ if [ "$MOVE" = 1 ] && [ -s "$ORPHANS" ]; then
   while IFS= read -r -d '' t; do
     case "$t" in "$dest"/?*/?*) ;; *) continue;; esac
     [ -e "$t" ] || [ -L "$t" ] || continue
-    find -x -P "$t" -type d ! -perm -u=rwx -execdir /bin/chmod -h u+rwx {} \; 2>/dev/null
-    /bin/rm -rf -- "$t" 2>/dev/null
-    if [ -e "$t" ] || [ -L "$t" ]; then printf '%s\0' "$t" >> "$work/orphans-left"
+    if ! remove_copy "$t"; then printf '%s\0' "$t" >> "$work/orphans-left"
     else sweep_log removed-own-copy 0 "$(date +%s)" "$t" || sweep_fatal_log; fi
   done < "$ORPHANS"
   cat "$work/orphans-left" > "$ORPHANS"

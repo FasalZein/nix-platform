@@ -41,6 +41,8 @@
 # sweep_tasks_select), so artifacts-sweep and artifacts-archive select by one
 # rule.
 CDPATH=
+# shellcheck source=lsof-names.sh
+. "${BASH_SOURCE[0]%/*}/lsof-names.sh"
 if [ -z "${HOME:-}" ] || [ "${HOME#/}" = "${HOME:-}" ]; then
   echo "$SWEEP_NAME: HOME must be set to an absolute path" >&2; exit 2
 fi
@@ -302,7 +304,7 @@ sweep_mount_inside() {
 SWEEP_WORK=
 sweep_run_lsof() {
   local lp wp rc
-  "$SWEEP_LSOF_CMD" -n -P -w -Fn > "$1" 2>/dev/null &
+  LC_ALL=C "$SWEEP_LSOF_CMD" -n -P -w -Fn > "$1" 2>/dev/null &
   lp=$!
   ( sleep "$SWEEP_LSOF_TIMEOUT" & s=$!; trap 'kill "$s" 2>/dev/null; exit 0' TERM; wait "$s"; kill -9 "$lp" 2>/dev/null ) &
   wp=$!
@@ -316,35 +318,54 @@ sweep_run_lsof() {
 # Only that variable is kept (an environment holds secrets).
 sweep_snapshot() {
   local try=1
-  until sweep_run_lsof "$SWEEP_WORK/lsof" && ps -axww -o command= > "$SWEEP_WORK/ps" 2>/dev/null; do
+  until sweep_run_lsof "$SWEEP_WORK/lsof" && LC_ALL=C ps -axww -o command= > "$SWEEP_WORK/ps" 2>/dev/null; do
     if [ "$try" = 3 ]; then
       echo "$SWEEP_NAME: the process snapshot failed 3 times (lsof timeout or error)" >&2
       return 1
     fi
     try=$((try + 1)); sleep "$SWEEP_LSOF_PAUSE"
   done
-  ps -axwwE -o command= 2>/dev/null | grep -oE 'PI_SCRATCH=[^ ]+' >> "$SWEEP_WORK/ps"
-  # lsof -F prints a backslash in a name as two; one again here (other escapes
-  # stand for control characters, whose paths count as held anyway).
-  sed -n 's/^n//p' "$SWEEP_WORK/lsof" | sed -e 's/\\\\/\\/g' -e 's#^/tmp/#/private/tmp/#' -e 's#^/tmp$#/private/tmp#' \
-    -e 's#^/var/#/private/var/#' -e 's#^/etc/#/private/etc/#' > "$SWEEP_WORK/paths"
+  LC_ALL=C ps -axwwE -o command= 2>/dev/null | grep -oE 'PI_SCRATCH=[^ ]+' >> "$SWEEP_WORK/ps"
+  # The names decoded (lsof-names.sh). A failure here is a failed snapshot, not
+  # an empty one: with no names nothing would count as held.
+  { lsof_names < "$SWEEP_WORK/lsof" > "$SWEEP_WORK/names" &&
+    sed -n 's/^n//p' "$SWEEP_WORK/names" | sed -e 's#^/tmp/#/private/tmp/#' -e 's#^/tmp$#/private/tmp#' \
+      -e 's#^/var/#/private/var/#' -e 's#^/etc/#/private/etc/#' > "$SWEEP_WORK/paths"; } || {
+    echo "$SWEEP_NAME: the process snapshot could not be read" >&2; return 1; }
 }
-# sweep_heldnames <resolved-folder>: the names in it that an lsof path lies in.
+# sweep_heldnames <resolved-folder>: the names in it that an lsof path lies in;
+# the line 001 when a path that may lie in it has an unreadable name.
 sweep_heldnames() {
-  A=$1/ awk 'BEGIN { a = ENVIRON["A"] } index($0, a) == 1 { s = substr($0, length(a) + 1); sub(/\/.*/, "", s); if (s != "") print s }' "$SWEEP_WORK/paths" | sort -u > "$SWEEP_WORK/held"
+  A=$1/ awk 'BEGIN { a = ENVIRON["A"] }
+    (i = index($0, "\001")) { p = substr($0, 1, i - 1); if (index(a, p) == 1 || (index(p, a) == 1 && substr(p, length(a) + 1) !~ /\//)) { print "\001"; next } }
+    index($0, a) == 1 { s = substr($0, length(a) + 1); sub(/\/.*/, "", s); if (s != "") print s }' "$SWEEP_WORK/paths" | sort -u > "$SWEEP_WORK/held"
 }
 # sweep_held <resolved-folder> <name>: a process holds <folder>/<name> (after
 # sweep_heldnames <folder>) or a command line names it. A path with a control
 # character counts as held: lsof prints a newline in a name escaped and grep
-# would split the pattern at it, so the check cannot be made.
+# would split the pattern at it, so the check cannot be made. So does every
+# name in a folder where lsof printed a name that cannot be read.
 sweep_held() {
-  local alias=
+  local p
   case "$1/$2" in *[[:cntrl:]]*) return 0;; esac
-  grep -Fxq -- "$2" "$SWEEP_WORK/held" && return 0
-  grep -Fq -- "$1/$2" "$SWEEP_WORK/ps" && return 0
-  case "$1" in /private/tmp|/private/tmp/*|/private/var/*|/private/etc/*) alias=${1#/private};; esac
-  [ -n "$alias" ] && grep -Fq -- "$alias/$2" "$SWEEP_WORK/ps" && return 0
+  grep -Fxq -e "$2" -e $'\001' "$SWEEP_WORK/held" && return 0
+  p=$(sweep_ps_name "$1/$2")
+  grep -Fq -- "$p" "$SWEEP_WORK/ps" && return 0
+  case "$1" in /private/tmp|/private/tmp/*|/private/var/*|/private/etc/*) grep -Fq -- "${p#/private}" "$SWEEP_WORK/ps" && return 0;; esac
   return 1
+}
+# sweep_ps_name <path>: the path as ps under LC_ALL=C prints it (vis(3)): each
+# byte of a non-ASCII letter as M-x, M^X or \240. The name is put into that form,
+# not the ps text back: a literal M-x on a command line reads the same. Should
+# perl fail, the empty text matches every line: held.
+sweep_ps_name() {
+  local LC_ALL=C
+  case "$1" in
+    *[!\ -~]*)
+      # shellcheck disable=SC2016 # perl code
+      printf '%s' "$1" | /usr/bin/perl -pe 's/([\x80-\xff])/my $c = ord($1) & 127; $c == 32 ? "\\240" : $c < 32 ? "M^" . chr($c + 64) : $c == 127 ? "M^?" : "M-" . chr $c/ge';;
+    *) printf '%s' "$1";;
+  esac
 }
 
 # ---------- the batch delete (tmp-sweep, scratch-sweep)
