@@ -714,6 +714,25 @@
       # runs under `deadbolt run`) survive the zsh loader byte for byte ($,
       # backticks, quotes, backslashes, newlines, key pools). The expected
       # bytes come from the fixture values, not from the writer.
+      # The generated /etc/zshenv, in a shell that inherits the environment of
+      # before the 2026-12-19 switch: the old Nix everystate-java becomes the
+      # suite's launcher; any other JAVA, or none, stays as it is.
+      stale-java = pkgs.runCommand "stale-java" {
+        nativeBuildInputs = [ pkgs.zsh ];
+        zshenv = pkgs.writeText "zshenv" self.darwinConfigurations.example.config.environment.etc."zshenv".text;
+        want = self.darwinConfigurations.example.config.environment.variables.JAVA;
+      } ''
+        export __NIX_DARWIN_SET_ENVIRONMENT_DONE=1
+        # zsh -f still reads the build machine's /etc/zshenv, which marks itself as
+        # read; without the unset the file under test would return at once.
+        java() { zsh -f -c 'setopt rcs; unset __ETC_ZSHENV_SOURCED; source $zshenv; print -r -- "''${JAVA-unset}"'; }
+        got=$(JAVA=/nix/store/43zk48nw7hhz513syfjcj1mha5xif97h-everystate-0.4.3/bin/everystate-java java)
+        echo "old value: $got"
+        [ "$got" = "$want" ]
+        [ "$(JAVA=/nix/store/x-temurin-bin-21/bin/java java)" = /nix/store/x-temurin-bin-21/bin/java ]
+        [ "$(unset JAVA; java)" = unset ]
+        touch $out
+      '';
       shell-secrets-loader = pkgs.runCommand "shell-secrets-loader" {
         nativeBuildInputs = [ pkgs.bash pkgs.zsh pkgs.coreutils ];
         script = ./packages/secrets-render.sh;
