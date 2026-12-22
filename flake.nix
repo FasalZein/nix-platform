@@ -129,7 +129,7 @@
             echo "$name: cannot read /Volumes/X: Operation not permitted" >&2
             exit 2
           '';
-          jobs = "trash-expire artifacts-sweep tmp-sweep scratch-sweep artifacts-archive";
+          jobs = "trash-expire artifacts-sweep tmp-sweep scratch-sweep artifacts-archive guard-saves-expire";
           fakes = pkgs.runCommand "fake-sweeps" { } ''
             mkdir -p $out/lib
             for j in ${jobs}; do cp ${job} $out/$j; done

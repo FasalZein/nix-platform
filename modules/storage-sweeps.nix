@@ -12,7 +12,9 @@
 #     already has the access (the runner lives in ~/.pi/agent). The runner
 #     calls the same pinned wrapper as the launchd jobs, by a fixed path:
 #       ~/.local/state/pi-storage/storage-sweep trash-expire --delete --days 7
+#       ~/.local/state/pi-storage/storage-sweep guard-saves-expire --delete --days 7
 #       ~/.local/state/pi-storage/storage-sweep artifacts-archive --move --days 14 --dest <dir>
+#     (guard-saves-expire since 2026-12-22: "like the Trash, 7 days".)
 #     (a home.file link to the wrapper; it is also on PATH through
 #     home.packages). The wrapper runs the approved copy under
 #     env -i HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin.

@@ -1,0 +1,63 @@
+#!/bin/bash
+# guard-saves-expire: delete the saves of shell-guard that are older than N days (owner decision 2026-12-22: like
+# the Trash, 7 days). shell-guard saves what a git discard destroys as commits under refs/shell-guard/ and lists
+# each repository that has some in ~/.pi/agent/state/shell-guard-saves, one path of a git folder per line.
+# Usage: guard-saves-expire [--delete] [--days N]   (without --delete it only lists)
+# It deletes refs only, never a file: the objects go with git's own gc. The age is the time in the name,
+# <epoch>-<commit>; a name without one is a save from before that rule and counts from its commit date.
+# Proof: tests/guard-saves-expire.test.ts.
+set -u
+DAYS=7; DELETE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --delete) DELETE=1;;
+    --days) DAYS=${2:-}; [ $# -gt 1 ] && shift;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0;;
+    *) echo "guard-saves-expire: unknown argument: $1" >&2; exit 64;;
+  esac
+  shift
+done
+case "$DAYS" in ''|*[!0-9]*) echo "guard-saves-expire: --days takes a whole number" >&2; exit 64;; esac
+DAYS=$((10#$DAYS)) # 08 is no octal number
+list=$HOME/.pi/agent/state/shell-guard-saves
+cutoff=$(($(date +%s) - DAYS * 86400))
+# Taken by a rename: a save that is made meanwhile starts a new list. A stopped run leaves its .work for the next.
+work=$list.work
+if [ "$DELETE" = 1 ] && [ -f "$list" ]; then
+  if [ -f "$work" ]; then cat "$list" >> "$work" && rm -f "$list"; else mv "$list" "$work"; fi || exit 2
+fi
+[ "$DELETE" = 1 ] || work=$list
+[ -f "$work" ] || { echo "guard-saves-expire: no saves"; exit 0; }
+n=0; failed=0; keep=()
+while IFS= read -r repo; do
+  # A repository that is gone took its saves along; one on a disk that is not mounted stays in the list.
+  if [ ! -d "$repo" ]; then case $repo in /Volumes/*) keep+=("$repo");; esac; continue; fi
+  old=(); left=0
+  # Nothing makes such a link. Behind it lie the refs of another folder (branches), so nothing there is touched.
+  if [ -L "$repo/refs/shell-guard" ]; then echo "guard-saves-expire: $repo: refs/shell-guard is a symlink, left alone" >&2; failed=1; keep+=("$repo"); continue; fi
+  # --work-tree: the git folder of a removed submodule names one that is gone, and git stops at that.
+  if ! refs=$(git --git-dir="$repo" --work-tree=/ for-each-ref --format='%(refname) %(objectname) %(committerdate:unix)' refs/shell-guard/ 2>&1); then
+    echo "guard-saves-expire: $repo: $refs" >&2; failed=1; keep+=("$repo"); continue
+  fi
+  while read -r ref id date; do
+    # Only a save can go, whatever git lists.
+    case $ref in refs/shell-guard/?*) ;; *) continue;; esac
+    name=${ref#refs/shell-guard/}; when=${name%%-*}
+    case "$name" in *-*) case "$when" in ''|*[!0-9]*) when=$date;; esac;; *) when=$date;; esac
+    # No readable time: it stays.
+    case "$when" in ''|*[!0-9]*) left=1; continue;; esac
+    if [ "$when" -lt "$cutoff" ]; then old+=("delete $ref $id"); printf '%s\t%s\t%s\n' "$(date -u -r "$when" +%Y-%m-%dT%H:%M:%SZ)" "$repo" "$ref"; else left=1; fi
+  done <<< "$refs"
+  if [ "${#old[@]}" -gt 0 ]; then
+    n=$((n + ${#old[@]}))
+    # Each with the commit it was judged by, all or none. --no-deref: of a ref that points at a branch only the pointer goes.
+    if [ "$DELETE" = 1 ] && ! printf '%s\n' "${old[@]}" | git --git-dir="$repo" --work-tree=/ update-ref --no-deref --stdin; then failed=1; left=1; fi
+  fi
+  [ "$left" = 0 ] || keep+=("$repo")
+done < <(sort -u "$work")
+if [ "$DELETE" = 1 ]; then
+  [ "${#keep[@]}" -eq 0 ] || printf '%s\n' "${keep[@]}" >> "$list" || exit 2
+  rm -f "$work"
+fi
+echo "guard-saves-expire: $n saves older than $DAYS days $([ "$DELETE" = 1 ] && echo deleted || echo "(list only)")"
+exit "$failed"

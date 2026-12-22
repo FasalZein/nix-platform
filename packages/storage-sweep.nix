@@ -6,10 +6,11 @@
 #   scratch-sweep    old, unheld session work folders in ~/.pi/scratch
 #   artifacts-archive  old artifact task folders, copied to an external volume and
 #                    replaced by their *.md files and a MOVED.txt
+#   guard-saves-expire  the saves of shell-guard (git refs under refs/shell-guard/) > N days old
 # Each lists only, unless given --delete (artifacts-archive: --move).
 #
 # What runs is the approved copy in ./storage-sweeps, built into the Nix store.
-# The scripts are written and tested in ~/.pi/agent (bin, tests/storage-*.test.ts),
+# The scripts are written and tested in ~/.pi/agent (bin, tests/storage-*.test.ts, tests/guard-saves-expire.test.ts),
 # the one place to edit them. To approve a change: copy them here with
 #   packages/storage-sweeps/approve
 # commit, relock the host repository and rebuild (the owner's step). Until
@@ -28,7 +29,7 @@
 # "<day> started" and then "<day> <exit code> [last error line]"; the next pi
 # session shows a failure from it (~/.pi/agent/extensions/lib/storage-daily.ts),
 # since a banner at 04:00 is not seen.
-# Usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep|scratch-sweep|artifacts-archive> [args...]
+# Usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep|scratch-sweep|artifacts-archive|guard-saves-expire> [args...]
 { writeShellApplication, callPackage, coreutils, sweeps ? ./storage-sweeps, notifier ? "/usr/bin/osascript" }:
 
 let
@@ -39,9 +40,9 @@ writeShellApplication {
   runtimeInputs = [ coreutils ];
   text = ''
     case "''${1:-}" in
-      trash-expire | artifacts-sweep | tmp-sweep | scratch-sweep | artifacts-archive) ;;
+      trash-expire | artifacts-sweep | tmp-sweep | scratch-sweep | artifacts-archive | guard-saves-expire) ;;
       *)
-        echo "usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep|scratch-sweep|artifacts-archive> [args...]" >&2
+        echo "usage: storage-sweep <trash-expire|artifacts-sweep|tmp-sweep|scratch-sweep|artifacts-archive|guard-saves-expire> [args...]" >&2
         exit 64
         ;;
     esac
