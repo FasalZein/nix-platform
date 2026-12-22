@@ -1,0 +1,136 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# tmp-sweep: remove leftovers of tests and agents at the top of the user's
+# temp folder (getconf DARWIN_USER_TEMP_DIR) and /private/tmp: entries the
+# user owns, whose name is on the allowlist below, that are old (nothing in
+# the entry, the entry included, has a ctime newer than N days, lstat, no
+# symlink followed; default 2) and that no running process holds.
+# Without --delete it only lists. The owner approved deleting with 1 day on
+# 2026-12-18: the launchd job runs it with --delete --days 1.
+# Usage: tmp-sweep [--delete] [--days N]
+#   test mode only (SWEEP_TEST=1): [--root DIR]... [--paths0]
+#   --root replaces the default roots (repeatable); --paths0 prints only the
+#   selected paths, each ended by a NUL. Hooks: SWEEP_LSOF (the lsof command),
+#   SWEEP_LSOF_TIMEOUT (seconds), SWEEP_TEST_BATCH (entries per batch), and sh
+#   code run with the entry as $1: SWEEP_TEST_BEFORE_DELETE between the first
+#   snapshot and the rename, SWEEP_TEST_AFTER_ASIDE after the rename.
+#
+# The allowlist, derived from the listing of 2026-12-17 (16,755 old entries,
+# 39.2 GiB; evidence ~/.pi/artifacts/retro-2026-12-17/build-storage-sweeps.evidence):
+# A random suffix below is mktemp output: 6 to 10 letters and digits with at
+# least one upper-case letter (BSD mktemp draws from 62 characters; a suffix
+# without one, about 4 % of 6-character suffixes, is kept, which is safe; a
+# hash, a uid or a UUID is all lower case and never matches).
+#   A  tmp.<suffix>           mktemp's default name (tmp.XXXXXXXXXX)
+#   B  <word>[-<word>]...[-.]<suffix>   a lowercase harness prefix: server-data-*,
+#                            an-handlers-*, sc-shell-guard-*, ts-gate-test-*,
+#                            library-tags-*, agents-lock-*, ralph-loop-*,
+#                            run-clock-*, vault-*, frs-tlc-*, stack-setup-report.* ...
+#   C  <word>-pg.<s> or <word>pg.<s>   throwaway Postgres clusters, the forms seen:
+#                            spotdelta-pg.kr76, prem-pg.*, t17pg.*, ladderpg.*,
+#                            pgderiv.*; <s> is 4 to 10 letters and digits
+#                            holding a digit or an upper-case letter
+#   D  pi-codemode-<16 hex>.png and pi-bash-<16 hex>.log   pi tool output files
+#   E  sweep-ref.[<pid>.]<6 letters or digits>   the sweeps' own reference
+#      files, leaked by every run until 2026-12-22 (the age rule keeps the
+#      ones a running sweep uses)
+# Also never selected: a name holding the user's uid (vscode-typescript501,
+# bun-node-501-*) and a UUID-shaped name.
+# Never selected: names starting with "." (pi extension state such as
+# .exa-key-lock), com.apple.* and every other reverse-DNS or app folder (a dot
+# in the prefix fails A to D), pi-pibg (the live folder
+# of running pi sessions), names with a control character.
+# Held: one lsof snapshot (open files, cwd, mapped files, unix sockets by their
+# bind path, open files already unlinked: lsof still prints their path) and one
+# ps snapshot of command lines; /tmp, /var and /etc paths are compared in their
+# /private form. An entry is held when an lsof path lies in it or a command
+# line names it. Deletes run in batches of 200 with two snapshots each: the
+# entry is renamed aside between them, so a process that opened it after the
+# first one shows in the second (lib/sweep.sh, "the batch delete", with the
+# window that remains). A snapshot that fails three times skips its batch; the
+# run goes on, and exits 4 only when no snapshot worked at all.
+# An entry with a volume mounted inside it is kept (kept-mount). A name with a control character never passes the
+# allowlist, and the shared held check also counts it as held.
+# Each removal is logged to ~/.pi/artifacts/storage/tmp-sweep.log.
+set -u
+export LC_ALL=C
+SWEEP_NAME=tmp-sweep
+. "$(dirname "$0")/lib/sweep.sh"
+DAYS=2; DELETE=0; PATHS0=0; ROOTS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --delete) DELETE=1;;
+    --days) DAYS=${2:-}; shift;;
+    --root) sweep_test_opt "$1"; ROOTS+=("${2:-}"); shift;;
+    --paths0) sweep_test_opt "$1"; PATHS0=1;;
+    -h|--help) sed -n '3,54p' "$0"; exit 0;;
+    *) echo "tmp-sweep: unknown argument: $1" >&2; exit 64;;
+  esac
+  shift
+done
+sweep_days "$DAYS"
+USER_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)
+[ "${#ROOTS[@]}" = 0 ] && ROOTS=("$USER_TMP" /private/tmp)
+uid=$(id -u)
+cutoff=$((SWEEP_NOW - DAYS * 86400))
+resolved=()
+for given in "${ROOTS[@]}"; do
+  r=$(sweep_root "$given" "$USER_TMP" /private/tmp) || exit 2
+  resolved+=("$r")
+done
+sweep_lock
+[ "$DELETE" = 1 ] && sweep_log_ready
+work=$(mktemp -d "${TMPDIR:-/tmp}/tmp-sweep.XXXXXX") || exit 2
+SWEEP_CLEAN+=("$work")
+SWEEP_WORK=$work
+ref=$(sweep_ref "$cutoff") || exit 2
+
+re_a='^tmp\.([A-Za-z0-9]{6,10})$'
+re_b='^[a-z][a-z0-9]*(-[a-z0-9]+)*[-.]([A-Za-z0-9]{6,10})$'
+re_c='^([a-z0-9]+-pg|[a-z0-9]*pg|pgderiv)\.([A-Za-z0-9]{4,10})$'
+re_d='^pi-(codemode-[0-9a-f]{16}\.png|bash-[0-9a-f]{16}\.log)$'
+re_e='^sweep-ref\.([0-9]+\.)?[A-Za-z0-9]{6}$'
+re_uuid='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+allowed() {
+  local n=$1 s
+  # Left aside by a killed run while its name was taken again: judged by name.
+  n=${n#"$SWEEP_ASIDE"}
+  [[ $n =~ $re_e ]] && return 0
+  case "$n" in pi-pibg|.*|com.apple.*|tmp-sweep.*|storage-sweep.*|sweep-ref.*|*[[:cntrl:]]*) return 1;; esac
+  # the uid as a token: after a letter or a separator, at the end or before a separator
+  case "$n" in *[-._a-z]"$uid"|*[-._a-z]"$uid"[-._]*) return 1;; esac
+  [[ $n =~ $re_uuid ]] && return 1
+  [[ $n =~ $re_d ]] && return 0
+  if [[ $n =~ $re_a ]]; then
+    s=${BASH_REMATCH[1]}; case "$s" in *[A-Z]*) return 0;; esac
+  fi
+  if [[ $n =~ $re_b ]]; then
+    s=${BASH_REMATCH[2]}; case "$s" in *[A-Z]*) return 0;; esac
+  fi
+  if [[ $n =~ $re_c ]]; then
+    s=${BASH_REMATCH[2]}; case "$s" in *[A-Z0-9]*) return 0;; esac
+  fi
+  return 1
+}
+
+# With --delete each batch takes its own snapshots.
+[ "$DELETE" = 1 ] || sweep_snapshot || exit 4
+[ "$PATHS0" = 1 ] || printf '%s\t%s\t%s\t%s\n' KIB MTIME ACTION PATH
+for root in "${resolved[@]}"; do
+  if [ "$DELETE" = 1 ]; then sweep_batch_start "$root"; else sweep_heldnames "$root"; fi
+  find -P "$root" -mindepth 1 -maxdepth 1 -user "$uid" -print0 2>/dev/null > "$work/list"
+  while IFS= read -r -d '' e; do
+    name=${e##*/}
+    allowed "$name" || continue
+    sweep_old "$e" "$ref" || continue
+    if [ "$PATHS0" = 1 ]; then printf '%s\0' "$e"; continue; fi
+    if [ "$DELETE" = 1 ]; then sweep_batch_add "$root" "$ref" "$e"; continue; fi
+    m=$(stat -f %m -- "$e" 2>/dev/null) || m=0
+    action=would-remove
+    sweep_held "$root" "$name" && action=kept-held
+    sweep_row "$(sweep_kib "$e")" "$m" "$action" "$e"
+  done < "$work/list"
+  [ "$DELETE" = 1 ] && sweep_batch_run "$root" "$ref"
+done
+[ "$PATHS0" = 1 ] && exit 0
+sweep_batch_end "old and allowlisted for $DAYS days ($([ "$DELETE" = 1 ] && echo removed || echo list only))"

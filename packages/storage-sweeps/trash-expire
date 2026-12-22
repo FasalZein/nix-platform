@@ -1,0 +1,69 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# trash-expire: remove the top-level items of ~/.Trash that entered the Trash
+# more than N days ago (owner decision 2026-12-17: N = 7, run daily by launchd;
+# shell-guard's rm-to-trash rewrite stays). Without --delete it only lists.
+# Usage: trash-expire [--delete] [--days N]
+#   test mode only (SWEEP_TEST=1): [--root DIR] [--paths0]
+#   --paths0  print only the selected paths, each ended by a NUL
+# Entry date: the item's own ctime (lstat). Moving an item into the Trash
+# (rename, as /usr/bin/trash, Finder and mv do) sets its ctime to that moment;
+# nothing can set a ctime back, so an item never looks older than it is
+# (unless the clock was behind when it was trashed). A later change (chmod,
+# xattr, a rename inside the Trash) only makes it look younger. Birth time and
+# mtime keep the item's own history and are not used. Spotlight's
+# kMDItemDateAdded is (null) for Trash items (research finding 45).
+# Proof: tests/storage-sweeps.test.ts, T0 and the trash properties.
+# .DS_Store (Finder's Put Back index) is never removed. Only ~/.Trash is
+# bounded, not the .Trashes folders of other volumes (the brief names ~/.Trash).
+# Each removal is logged to ~/.pi/artifacts/storage/trash-expire.log; an
+# unreadable Trash (no Full Disk Access) is logged there too, and exits 2.
+set -u
+SWEEP_NAME=trash-expire
+. "$(dirname "$0")/lib/sweep.sh"
+DAYS=7; DELETE=0; ROOT=$HOME/.Trash; PATHS0=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --delete) DELETE=1;;
+    --days) DAYS=${2:-}; shift;;
+    --root) sweep_test_opt "$1"; ROOT=${2:-}; shift;;
+    --paths0) sweep_test_opt "$1"; PATHS0=1;;
+    -h|--help) sed -n '3,20p' "$0"; exit 0;;
+    *) echo "trash-expire: unknown argument: $1" >&2; exit 64;;
+  esac
+  shift
+done
+sweep_days "$DAYS"
+root=$(sweep_root "$ROOT" "$HOME/.Trash") || exit 2
+sweep_lock
+[ "$DELETE" = 1 ] && sweep_log_ready
+cutoff=$((SWEEP_NOW - DAYS * 86400))
+list=$(mktemp "${TMPDIR:-/tmp}/trash-expire.XXXXXX") || exit 2
+SWEEP_CLEAN+=("$list")
+if ! find -P "$root" -mindepth 1 -maxdepth 1 -print0 > "$list" 2>/dev/null; then
+  echo "trash-expire: cannot read $root (Full Disk Access?)" >&2
+  sweep_log cannot-read 0 "$SWEEP_NOW" "$root"
+  exit 2
+fi
+[ "$PATHS0" = 1 ] || printf '%s\t%s\t%s\t%s\n' KIB ENTERED ACTION PATH
+total=0; n=0; failed=0
+while IFS= read -r -d '' e; do
+  [ "${e##*/}" = .DS_Store ] && continue
+  c=$(stat -f %c -- "$e" 2>/dev/null) || continue
+  [ "$c" -le "$cutoff" ] || continue
+  if [ "$PATHS0" = 1 ]; then printf '%s\0' "$e"; continue; fi
+  kib=$(sweep_kib "$e")
+  action=would-remove
+  if [ "$DELETE" = 1 ]; then
+    # Again just before the delete: the item may have moved since the listing.
+    c=$(stat -f %c -- "$e" 2>/dev/null) || continue
+    [ "$c" -le "$cutoff" ] || continue
+    sweep_remove "$root" 1 "$e" "$c" "$kib"; rc=$?
+    [ "$rc" = 3 ] && sweep_fatal_log
+    if [ "$rc" = 0 ]; then action=removed; else action=failed; failed=$((failed + 1)); fi
+  fi
+  total=$((total + kib)); n=$((n + 1))
+  printf '%s\t%s\t%s\t%q\n' "$kib" "$(sweep_iso "$c")" "$action" "$e"
+done < "$list"
+[ "$PATHS0" = 1 ] || printf 'trash-expire: %s items, %s KiB older than %s days (%s)%s\n' "$n" "$total" "$DAYS" "$([ "$DELETE" = 1 ] && echo removed || echo list only)" "$([ "$failed" -gt 0 ] && echo ", $failed failed")"
+[ "$failed" = 0 ]

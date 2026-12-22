@@ -1,0 +1,141 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# artifacts-sweep: list (and with --delete remove) what the retention rule of
+# ~/.pi/artifacts selects (owner 2026-12-17; limits not approved yet, so the
+# launchd job runs without --delete).
+# Usage: artifacts-sweep [days=14] [min-size-MB=200] [--delete] [--days N]
+#          [--backup-days M]
+#          [--keep FILE]
+#   --keep FILE reads another keep file; outside test mode only without
+#   --delete (a listing against a draft keep file; it removes nothing).
+#   test mode only (SWEEP_TEST=1): [--root DIR] [--paths0]
+#   --paths0 prints only the selected paths, each ended by a NUL.
+# No launchd agent runs it since 2026-12-18 (no job deletes in ~/.pi/artifacts;
+# artifacts-archive moves old task folders, by the same selection rule:
+# sweep_tasks_select and the keep list functions in lib/sweep.sh).
+# The rule (one age rule: sweep_old in lib/sweep.sh) selects
+#   - task folders ~/.pi/artifacts/<agent>/<task> (directories) where nothing,
+#     the folder included, has a ctime (lstat, no symlink followed) newer than
+#     N days (default 14, the first positional or --days);
+#   - entries of ~/.pi/artifacts/.backup by the same rule with M days
+#     (default 7).
+# The keep list ~/.pi/agent/state/artifacts-keep.txt fails closed. Each line
+# is a path relative to ~/.pi/artifacts (also accepted: the absolute path, a
+# leading ./ or ~/.pi/artifacts/, a trailing /, a doubled /, CRLF,
+# surrounding blanks). Comments are whole lines only: a line whose first
+# non-blank character is "#"; a "#" later in a line is part of the path. A
+# line protects every candidate it is a text prefix of, and the candidate
+# folder that holds the path it names (a file inside keeps its whole folder).
+# Fails closed: a missing or unreadable keep file, or a line that names a
+# path outside ~/.pi/artifacts, holds "..", or names no existing path (an
+# inline comment, a glob, a typo, a folder gone since) selects nothing and
+# exits 2 with the line in the message.
+# A line marked with a leading "?" may name a folder that does not exist
+# yet (owner decision 2026-12-17: trade-data-v2 keeps folders that exist only
+# while it runs). Example:   ?runs/
+# The marked line protects its path when it exists, by the same rules as an
+# unmarked line, and is accepted when it does not; then it protects nothing
+# (not even as a prefix). Every other rule holds for it, and a marked line
+# may hold no glob character (* ? [) and no inline comment (a blank then #):
+# such a line stops the run with exit 2. Once per run the listing names the
+# marked lines that name nothing today (on stdout after the summary; on
+# stderr with --paths0).
+# Output: first the table (as before: SIZE_MB AGE FLAGS PATH, for selected
+# folders above min-size-MB or flagged repo-copy / build-or-git), then one
+# "RULE" line per selected path. With --delete each selected path is removed
+# and logged to ~/.pi/artifacts/storage/artifacts-sweep.log.
+set -u
+SWEEP_NAME=artifacts-sweep
+. "$(dirname "$0")/lib/sweep.sh"
+DAYS=14; MIN_MB=200; BACKUP_DAYS=7; DELETE=0; PATHS0=0; KEEP_OPT=0
+ROOT=$HOME/.pi/artifacts
+KEEP=$HOME/.pi/agent/state/artifacts-keep.txt
+pos=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --delete) DELETE=1;;
+    --days) DAYS=${2:-}; shift;;
+    --backup-days) BACKUP_DAYS=${2:-}; shift;;
+    --root) sweep_test_opt "$1"; ROOT=${2:-}; shift;;
+    --keep) KEEP=${2:-}; KEEP_OPT=1; shift;;
+    --paths0) sweep_test_opt "$1"; PATHS0=1;;
+    -h|--help) sed -n '3,30p' "$0"; exit 0;;
+    -*) echo "artifacts-sweep: unknown argument: $1" >&2; exit 64;;
+    *) pos=$((pos + 1)); if [ "$pos" = 1 ]; then DAYS=$1; else MIN_MB=$1; fi;;
+  esac
+  shift
+done
+if [ "$KEEP_OPT" = 1 ] && [ "$DELETE" = 1 ]; then sweep_test_opt "--keep with --delete"; fi
+for v in "$DAYS" "$MIN_MB" "$BACKUP_DAYS"; do sweep_days "$v"; done
+GIVEN=$ROOT
+while [ "${#GIVEN}" -gt 1 ] && [ "${GIVEN%/}" != "$GIVEN" ]; do GIVEN=${GIVEN%/}; done
+ROOT=$(sweep_root "$ROOT" "$HOME/.pi/artifacts") || exit 2
+
+# The keep list (lib/sweep.sh: sweep_keep_load), read once, fails closed.
+sweep_keep_load "$KEEP" "$ROOT" "$GIVEN"
+
+sweep_lock
+[ "$DELETE" = 1 ] && sweep_log_ready
+work=$(mktemp -d "${TMPDIR:-/tmp}/artifacts-sweep.XXXXXX") || exit 2
+SWEEP_CLEAN+=("$work")
+tcut=$((SWEEP_NOW - DAYS * 86400)); bcut=$((SWEEP_NOW - BACKUP_DAYS * 86400))
+tref=$(sweep_ref "$tcut") || exit 2
+bref=$(sweep_ref "$bcut") || exit 2
+old() { # <path> <kind>
+  if [ "$2" = backup ]; then sweep_old "$1" "$bref"; else sweep_old "$1" "$tref"; fi
+}
+# The selection, once: kind, path. Task folders by the one rule of
+# lib/sweep.sh (sweep_tasks_select, shared with artifacts-archive), then
+# .backup entries.
+sweep_tasks_select "$ROOT" "$tref" "$work/tasks"
+: > "$work/sel"
+while IFS= read -r -d '' d; do printf 'task\0%s\0' "$d" >> "$work/sel"; done < "$work/tasks"
+if [ -d "$ROOT/.backup" ] && [ ! -L "$ROOT/.backup" ]; then
+  find -P "$ROOT/.backup" -mindepth 1 -maxdepth 1 -print0 2>/dev/null > "$work/list"
+  while IFS= read -r -d '' d; do
+    sweep_kept "${d#"$ROOT"/}" && continue
+    old "$d" backup || continue
+    printf 'backup\0%s\0' "$d" >> "$work/sel"
+  done < "$work/list"
+fi
+if [ "$PATHS0" = 1 ]; then
+  while IFS= read -r -d '' kind && IFS= read -r -d '' d; do printf '%s\0' "$d"; done < "$work/sel"
+  sweep_keep_absent_note 2
+  exit 0
+fi
+
+# The table, from the selection (directories only).
+printf "%8s  %-4s  %-28s %s\n" SIZE_MB AGE FLAGS PATH
+while IFS= read -r -d '' kind && IFS= read -r -d '' d; do
+  [ -d "$d" ] && [ ! -L "$d" ] || continue
+  mb=$(du -sm "$d" 2>/dev/null | head -1 | cut -f1)
+  case "$mb" in ''|*[!0-9]*) mb=0;; esac
+  flags=""
+  [ -n "$(find "$d" -maxdepth 4 \( -name package.json -o -name Cargo.toml \) -not -path '*/node_modules/*' -print -quit)" ] && flags="$flags repo-copy"
+  [ -n "$(find "$d" -maxdepth 5 -type d \( -name node_modules -o -name target -o -name .git \) -print -quit)" ] && flags="$flags build-or-git"
+  [ "$mb" -ge "$MIN_MB" ] || [ -n "$flags" ] || continue
+  age=$(( ( SWEEP_NOW - $(/usr/bin/stat -f %m "$d") ) / 86400 ))
+  printf "%8s  %-4s  %-28s %s\n" "$mb" "${age}d" "${flags:- -}" "$d"
+done < "$work/sel" | sort -rn
+
+printf '\nRULE  %s\t%s\t%s\t%s\n' KIB MTIME ACTION PATH
+total=0; n=0; failed=0
+while IFS= read -r -d '' kind && IFS= read -r -d '' d; do
+  kib=$(sweep_kib "$d")
+  m=$(stat -f %m -- "$d" 2>/dev/null) || m=0
+  action=would-remove
+  if [ "$DELETE" = 1 ]; then
+    if old "$d" "$kind"; then
+      sweep_remove "$ROOT" 2 "$d" "$m" "$kib"; rc=$?
+      [ "$rc" = 3 ] && sweep_fatal_log
+    else
+      rc=1
+    fi
+    if [ "$rc" = 0 ]; then action=removed; else action=failed; failed=$((failed + 1)); fi
+  fi
+  total=$((total + kib)); n=$((n + 1))
+  printf 'RULE  %s\t%s\t%s\t%q\n' "$kib" "$(sweep_iso "$m")" "$action" "$d"
+done < "$work/sel"
+printf 'artifacts-sweep: rule selects %s paths, %s KiB (tasks > %s days, .backup > %s days; %s)%s\n' "$n" "$total" "$DAYS" "$BACKUP_DAYS" "$([ "$DELETE" = 1 ] && echo removed || echo list only)" "$([ "$failed" -gt 0 ] && echo ", $failed failed")"
+sweep_keep_absent_note 1
+[ "$failed" = 0 ]
